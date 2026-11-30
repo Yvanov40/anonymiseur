@@ -1,0 +1,71 @@
+# Anonymiseur
+
+Anonymise et caviarde des documents (PDF, Word, Excel, PowerPoint, images, texte) **entièrement en local** :
+aucun fichier n'est envoyé sur Internet.
+
+## Installer (Windows)
+
+1. Ouvrez la page **Releases** de ce dépôt et téléchargez `Installer-Anonymiseur-XX.exe`.
+2. Double-cliquez dessus. Aucun droit administrateur ni Python n'est nécessaire : le modèle français
+   et l'OCR (Tesseract) sont inclus.
+3. Au premier lancement, Windows peut afficher « Windows a protégé votre ordinateur » (l'installateur
+   n'est pas signé) : cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
+
+L'Anonymiseur apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous l'avez choisi).
+
+
+## Personnaliser et mettre à jour
+
+Bouton **⚙ Personnaliser** (en haut à droite) : mode clair, sombre ou comme le système ; 8 couleurs ou une
+couleur au choix ; police moderne ou élégante (Garamond) ; taille du texte ; angles droits ou arrondis ;
+ombres. Les changements s'appliquent tout de suite et sont gardés (`%APPDATA%\Anonymiseur\apparence.json`).
+
+**Mises à jour intégrées** : au démarrage, l'Anonymiseur demande à la page Releases s'il existe une version
+plus récente (seule cette question est posée : aucun document ni aucune donnée n'est envoyé ; désactivable
+dans Personnaliser). Si oui, une bannière propose « Télécharger et installer » : le fichier est téléchargé,
+son empreinte SHA-256 vérifiée, puis installé par-dessus (Windows : l'application se ferme et se rouvre ;
+Mac : l'image disque s'ouvre, glisser l'application dans Applications).
+
+## Ce qui est nettoyé en plus du texte visible (Word, Excel, PowerPoint)
+
+Propriétés du fichier (standard, étendues et **personnalisées**), aperçu de la 1re page, auteurs des
+commentaires et révisions, personnes (`people.xml`), réservation en écriture Excel, textes de remplacement
+et noms des images, **métadonnées EXIF/XMP des images** (GPS, appareil, auteur), **texte écrit dans les
+images** (lu par OCR et caviardé), chemins contenant le nom d'utilisateur (modèle, liens, publipostage,
+connexions de données), caches des tableaux croisés dynamiques, liaisons externes, listes de validation,
+balises PowerPoint, métadonnées SharePoint/OneDrive. Pour finir, chaque donnée repérée est recherchée et
+remplacée **partout** dans le fichier (texte et attributs), et un contrôle signale ce qui resterait.
+**Logos, signatures, tampons** : masqués par défaut (option « Garder les logos… visibles » pour les
+laisser). Word/Excel/PowerPoint : images des en-têtes, pieds de page et masques de diapositives, et petites
+images du corps (moins de ≈ 7,5 × 5 cm), remplacées par un aplat gris de même taille. PDF : petites images
+couvertes d'une bande « LG ». Les grandes images (photos, graphiques) restent ; les logos vectoriels (EMF,
+dessins PDF) et ceux inclus dans une page scannée ne sont pas détectés.
+Les PDF sont déjà nettoyés (métadonnées, XMP, pièces jointes, formulaires, annotations, texte caché).
+
+## Fabrication
+
+Chaque modification poussée sur `main` déclenche la fabrication sur un serveur Windows de GitHub
+(`.github/workflows/installateur-windows.yml`) :
+
+1. installation des bibliothèques, du modèle spaCy `fr_core_news_md` et de Tesseract + français ;
+2. emballage avec PyInstaller (`fabriquer.py`) ;
+3. **autotest** de l'application fabriquée sur des documents fictifs (`autotest.py`) — la publication
+   est bloquée si un nom reste lisible, si un montant disparaît ou si la remise en clair échoue ;
+4. installateur Inno Setup (`installateur.iss`), publié sur la page Releases sous le numéro de
+   version de `version.py`.
+
+Les branches `claude/**` sont fabriquées et testées de la même façon, sans publication.
+
+## Fichiers
+
+| Fichier | Rôle |
+|---|---|
+| `anonymiser.py` | Moteur (détection, caviardage, clé de pseudonymes, remise en clair) |
+| `theme.py` | Apparence personnalisable : palette, cartes arrondies avec ombre, boutons, interrupteurs |
+| `maj.py` | Mises à jour intégrées (vérification, téléchargement vérifié, installation) |
+| `metadonnees.py` | Nettoyage des métadonnées et zones cachées des fichiers Office, balayage final |
+| `interface.py` | Fenêtre avec glisser-déposer |
+| `lancer.py` | Point d'entrée de l'application installée |
+| `autotest.py` | Contrôle automatique (`Anonymiseur.exe --autotest journal.txt`) |
+
+⚠️ Ne jamais ajouter de document réel ni de fichier `cle_pseudonymes_*.json` dans ce dépôt.

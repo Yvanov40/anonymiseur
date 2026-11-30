@@ -1,0 +1,352 @@
+"""Autotest de la version installée : Anonymiseur.exe --autotest [journal.txt] [--sans-interface]
+
+Fabrique des documents fictifs (texte, Word, Excel, PowerPoint, PDF, scan), les anonymise, puis
+vérifie qu'aucun nom ne subsiste, que les montants restent et que la remise en clair fonctionne.
+Code de sortie 0 = tout va bien. Aucune donnée réelle n'est utilisée."""
+import io
+import os
+import re
+import sys
+import tempfile
+import traceback
+import zipfile
+from pathlib import Path
+
+TEXTE = ("Madame Claire DUBOIS, demeurant 14 rue des Lilas, 33000 Bordeaux, joignable au 06 12 34 56 78 "
+         "ou claire.dubois@exemple.fr. SIRET 732 829 320 00074. Le loyer est de 1 250 euros.")
+SECRETS = ["DUBOIS", "Dubois", "dubois@", "Lilas", "06 12 34 56 78", "732 829 320"]
+GARDES = ["1 250"]
+# Numéros de contrat sous leurs différentes formes (doivent disparaître) et montants voisins (doivent rester)
+CONTRATS = [("Contrat n° 2024-58741", "2024-58741"), ("N° de contrat : 45871236", "45871236"),
+            ("Numéro client : C00451278", "C00451278"), ("Contrat : 45871237", "45871237"),
+            ("Réf. contrat : AB123456", "AB123456"), ("Votre contrat 45871238 a été résilié.", "45871238"),
+            ("Police n° 7845 1236 5487", "1236 5487"), ("contrat nº 45871239", "45871239"),
+            ("N° adhérent : 1254789", "1254789"), ("Votre numéro de contrat est le 45871240.", "45871240")]
+CONTRATS_GARDES = ["Montant du contrat : 1 250 euros", "Durée du contrat : 36 mois", "Date du contrat : 15/03/2024",
+                   "Prix du contrat : 12 500 € HT"]
+
+
+def zip_modifier(chemin, modifs):
+    """Réécrit un fichier Office : modifs = {nom de partie: octets (None = inchangé) ou fonction(octets)}."""
+    contenu = {}
+    with zipfile.ZipFile(chemin) as z:
+        for n in z.namelist():
+            contenu[n] = z.read(n)
+    for nom, valeur in modifs.items():
+        contenu[nom] = valeur(contenu.get(nom, b"")) if callable(valeur) else valeur
+    with zipfile.ZipFile(chemin, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, octets in contenu.items():
+            z.writestr(n, octets)
+
+
+def document_piege(chemin, police):
+    """Word fictif où le nom se cache partout ailleurs que dans le texte : propriétés (standard,
+    étendues, personnalisées), aperçu, EXIF de l'image, texte de remplacement, nom de l'image,
+    commentaire, texte écrit DANS l'image, chemin du modèle."""
+    import docx
+    from docx.shared import Inches
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (1600, 260), "white")
+    ImageDraw.Draw(image).text((40, 90), "Claire DUBOIS  06 12 34 56 78", fill="black", font=police)
+    exif = Image.Exif()
+    exif[0x013B] = "Claire Dubois"            # Artist
+    exif[0x010E] = "Photo de Claire Dubois"   # ImageDescription
+    tampon = io.BytesIO()
+    image.save(tampon, "JPEG", quality=90, exif=exif.tobytes())
+    d = docx.Document()
+    p = d.add_paragraph(TEXTE)
+    d.add_paragraph("Capture d'écran jointe :")
+    d.add_picture(io.BytesIO(tampon.getvalue()), width=Inches(5))
+    if hasattr(d, "add_comment"):
+        d.add_comment(p.runs, text="À relire", author="Claire Dubois", initials="CD")
+    props = d.core_properties
+    props.author, props.last_modified_by, props.category = "Claire Dubois", "cdubois", "Dossier Dubois"
+    d.save(chemin)
+    custom = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.'
+              'openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.'
+              'org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" '
+              'pid="2" name="Client"><vt:lpwstr>Claire DUBOIS</vt:lpwstr></property><property '
+              'fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="3" name="Référence"><vt:lpwstr>Suivi '
+              'Dubois 2026</vt:lpwstr></property></Properties>').encode()
+    app = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.'
+           'openxmlformats.org/officeDocument/2006/extended-properties"><Template>C:\\Users\\cdubois\\AppData'
+           '\\Roaming\\Microsoft\\Templates\\Normal.dotm</Template><Company>Dubois Conseil</Company>'
+           '<Manager>Claire Dubois</Manager></Properties>').encode()
+
+    def types(x):
+        return x.replace(b"</Types>", b'<Override PartName="/docProps/custom.xml" ContentType="application/'
+                         b'vnd.openxmlformats-officedocument.custom-properties+xml"/><Override PartName='
+                         b'"/docProps/thumbnail.jpeg" ContentType="image/jpeg"/></Types>')
+
+    def rels(x):
+        return x.replace(b"</Relationships>", b'<Relationship Id="rIdC1" Type="http://schemas.openxmlformats.org/'
+                         b'officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/>'
+                         b'<Relationship Id="rIdT1" Type="http://schemas.openxmlformats.org/package/2006/'
+                         b'relationships/metadata/thumbnail" Target="docProps/thumbnail.jpeg"/></Relationships>')
+
+    def document(x):  # texte de remplacement et nom de l'image
+        x = re.sub(rb'(<wp:docPr [^>]*?)descr="[^"]*"', rb"\1", x)
+        return re.sub(rb"<wp:docPr ([^>]*?)name=\"[^\"]*\"",
+                      b'<wp:docPr \\1name="Claire Dubois.jpg" descr="Photo de Claire DUBOIS"', x)
+    zip_modifier(chemin, {"docProps/custom.xml": custom, "docProps/app.xml": app,
+                          "docProps/thumbnail.jpeg": tampon.getvalue(), "[Content_Types].xml": types,
+                          "_rels/.rels": rels, "word/document.xml": document})
+
+
+def autotest(args):
+    journal = Path(args[0]) if args and not args[0].startswith("--") else None
+    lignes, ok = [], True
+
+    def note(texte):
+        lignes.append(texte)
+        print(texte, flush=True)
+
+    def verifier(nom, contenu, gardes=GARDES):
+        nonlocal ok
+        restes = [s for s in SECRETS if s in contenu]
+        absents = [g for g in gardes if g not in contenu]
+        if restes or absents:
+            ok = False
+            note(f"ÉCHEC {nom} : encore lisible {restes} / montant disparu {absents}")
+        else:
+            note(f"OK     {nom}")
+
+    os.environ["ANONYMISEUR_REGLAGES"] = tempfile.mkdtemp(prefix="anonymiseur_reglages_")
+    os.environ["ANONYMISEUR_SANS_MAJ"] = "1"
+    try:
+        import anonymiser as A
+        note(f"Version : {A.VERSION}")
+        dossier = Path(tempfile.mkdtemp(prefix="anonymiseur_test_")) / "Client Dubois"
+        dossier.mkdir()
+
+        # --- fabrication des documents fictifs
+        import docx, openpyxl, pymupdf
+        from pptx import Presentation
+        from PIL import Image, ImageDraw, ImageFont
+        (dossier / "note.txt").write_text(TEXTE, encoding="utf-8")
+        d = docx.Document(); d.add_paragraph(TEXTE); d.save(dossier / "Courrier Dubois.docx")
+        wb = openpyxl.Workbook(); ws = wb.active
+        ws.append(["Nom", "Email", "Montant"]); ws.append(["Claire DUBOIS", "claire.dubois@exemple.fr", 1250])
+        wb.save(dossier / "suivi.xlsx")
+        p = Presentation(); s = p.slides.add_slide(p.slide_layouts[1])
+        s.shapes.title.text = "Réunion"; s.placeholders[1].text = TEXTE; p.save(dossier / "reunion.pptx")
+        pdf = pymupdf.open(); pg = pdf.new_page()
+        pg.insert_textbox(pymupdf.Rect(50, 50, 550, 300), TEXTE, fontsize=11); pdf.save(dossier / "bail.pdf")
+        image = Image.new("RGB", (2000, 500), "white"); dessin = ImageDraw.Draw(image)
+        try:
+            police = ImageFont.truetype("arial.ttf", 46)
+        except OSError:
+            try:
+                police = ImageFont.truetype("DejaVuSans.ttf", 46)
+            except OSError:
+                police = ImageFont.load_default(size=46)
+        dessin.text((60, 80), "Madame Claire DUBOIS, 14 rue des Lilas", fill="black", font=police)
+        dessin.text((60, 200), "33000 Bordeaux. Loyer : 1 250 euros.", fill="black", font=police)
+        buf = io.BytesIO(); image.save(buf, "PNG")
+        scan = pymupdf.open(); pg = scan.new_page()
+        pg.insert_image(pymupdf.Rect(30, 30, 565, 164), stream=buf.getvalue()); scan.save(dossier / "scan.pdf")
+        document_piege(dossier / "piege.docx", police)
+
+        # --- anonymisation
+        anon = A.Anonymiseur()
+        note("Modèle français chargé")
+        pytess, langue = A.tesseract()
+        note(f"Tesseract : {pytess.pytesseract.tesseract_cmd} (langue {langue})")
+        if getattr(sys, "frozen", False) and not str(pytess.pytesseract.tesseract_cmd).startswith(
+                str(A.dossier_ressources())):
+            ok = False
+            note("ÉCHEC : la version installée n'utilise pas son Tesseract embarqué")
+        if langue != "fra":
+            ok = False
+            note("ÉCHEC : langue française de Tesseract absente")
+        produits = {}
+        for f in sorted(dossier.iterdir()):
+            if f.is_file() and not f.name.endswith(".json"):
+                sortie, n, _ = A.traiter_fichier(f, anon)
+                produits[f.name] = sortie
+                note(f"       {f.name} -> {sortie.name} ({n} éléments)")
+
+        # --- vérifications
+        def texte_office(chemin):
+            with zipfile.ZipFile(chemin) as z:
+                return " ".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist() if n.endswith(".xml"))
+
+        verifier("texte", produits["note.txt"].read_text(encoding="utf-8"))
+        verifier("Word", texte_office(produits["Courrier Dubois.docx"]))
+        verifier("Excel", texte_office(produits["suivi.xlsx"]), gardes=[])
+        verifier("PowerPoint", texte_office(produits["reunion.pptx"]))
+        verifier("PDF", " ".join(pg.get_text() for pg in pymupdf.open(produits["bail.pdf"])))
+
+        # --- document piège : le nom ne doit subsister NULLE PART (métadonnées, images, aperçu…)
+        piege = produits["piege.docx"]
+        with zipfile.ZipFile(piege) as z:
+            parties = {n: z.read(n) for n in z.namelist()}
+        fuites = sorted(n for n, octets in parties.items() if re.search(rb"(?i)dubois", octets))
+        if fuites:
+            ok = False
+            note(f"ÉCHEC document piège : nom encore présent dans {fuites}")
+        else:
+            note(f"OK     document piège : métadonnées, aperçu, EXIF, textes cachés ({len(parties)} parties)")
+        if any(n.startswith("docProps/thumbnail") for n in parties):
+            ok = False
+            note("ÉCHEC aperçu (thumbnail) encore présent")
+        try:
+            docx.Document(piege)  # le fichier doit rester lisible
+        except Exception as e:
+            ok = False
+            note(f"ÉCHEC document piège illisible après nettoyage : {e}")
+        medias = [n for n in parties if n.startswith("word/media/")]
+        if medias:
+            from PIL import Image as Img
+            lu_image = A.assembler(A.mots_ocr(Img.open(io.BytesIO(parties[medias[0]])).convert("RGB")))[0]
+            if "DUBOIS" in lu_image.upper():
+                ok = False
+                note(f"ÉCHEC texte écrit dans l'image encore lisible : {lu_image[:60]!r}")
+            else:
+                note("OK     image du document caviardée (OCR)")
+
+        # --- sociétés holdings et formes juridiques, même sans le modèle de langue (règles seules)
+        regles = A.Anonymiseur(utiliser_ia=False)
+        for t in ("La SC QWX HOLDING, représentée par son gérant.", "Associé : SC QWX HOLDING (50 parts)",
+                  "HOLDING KERAVEL", "SCCV LES TERRASSES", "GIE BOIS ATLANTIQUE"):
+            for moteur, nom in ((anon, "avec spaCy"), (regles, "règles seules")):
+                r = moteur.anonymiser(t)[0]
+                if any(x in r for x in ("QWX", "KERAVEL", "TERRASSES", "ATLANTIQUE")):
+                    ok = False
+                    note(f"ÉCHEC société encore lisible ({nom}) : {r}")
+        if anon.anonymiser("La holding détient 50 % des parts.")[0] != "La holding détient 50 % des parts.":
+            ok = False
+            note("ÉCHEC le mot « holding » seul est masqué à tort")
+        note("OK     sociétés (SC … HOLDING, SCCV, GIE…), y compris sans spaCy")
+
+        # --- logos : en-tête et petite signature masqués, grande photo gardée
+        from PIL import Image as Img
+        def png(couleur, taille):
+            b = io.BytesIO(); Img.new("RGB", taille, couleur).save(b, "PNG"); return b.getvalue()
+        from docx.shared import Cm
+        dl = docx.Document()
+        dl.sections[0].header.paragraphs[0].add_run().add_picture(io.BytesIO(png((0, 60, 140), (400, 200))), width=Cm(3))
+        dl.add_paragraph("Courrier."); dl.add_picture(io.BytesIO(png((30, 120, 30), (1600, 1000))), width=Cm(14))
+        dl.add_picture(io.BytesIO(png((90, 90, 90), (500, 150))), width=Cm(4))
+        (dossier / "logos").mkdir()
+        dl.save(dossier / "logos" / "entete.docx")
+        sortie_logos, _, _ = A.traiter_fichier(dossier / "logos" / "entete.docx", anon)
+        with zipfile.ZipFile(sortie_logos) as z:
+            couleurs = sorted(Img.open(io.BytesIO(z.read(n))).convert("RGB").getpixel((5, 5))
+                              for n in z.namelist() if "/media/" in n)
+        if couleurs.count((80, 80, 80)) == 2 and (30, 120, 30) in couleurs:
+            note("OK     logos (en-tête et signature masqués, grande photo gardée)")
+        else:
+            ok = False
+            note(f"ÉCHEC logos : couleurs des images après traitement {couleurs}")
+
+        # --- numéros de contrat
+        rates = [t for t, secret in CONTRATS if secret in anon.anonymiser(t)[0]]
+        trop = [t for t in CONTRATS_GARDES if anon.anonymiser(t)[0] != t]
+        if rates or trop:
+            ok = False
+            note(f"ÉCHEC numéros de contrat : encore lisibles {rates} / masqués à tort {trop}")
+        else:
+            note(f"OK     numéros de contrat ({len(CONTRATS)} formes masquées, montants et durées gardés)")
+        if "Dubois" in produits["Courrier Dubois.docx"].name:
+            ok = False
+            note("ÉCHEC nom de fichier non anonymisé")
+        else:
+            note("OK     nom de fichier")
+        lu = A.assembler(A.mots_ocr(A.rendu(pymupdf.open(dossier / "scan.pdf")[0])))[0]
+        if "DUBOIS" not in lu.upper():
+            ok = False
+            note(f"ÉCHEC OCR : texte lu = {lu[:80]!r}")
+        else:
+            note("OK     OCR du scan")
+        resultat = pymupdf.open(produits["scan.pdf"])[0]
+        relu = A.assembler(A.mots_ocr(A.rendu(resultat)))[0]
+        if "DUBOIS" in relu.upper() or "LILAS" in relu.upper():
+            ok = False
+            note(f"ÉCHEC scan caviardé encore lisible : {relu[:80]!r}")
+        else:
+            note("OK     scan caviardé")
+
+        # --- la clé de pseudonymes est rangée avec les résultats (dossier « Anonymisés »)
+        if (dossier / A.DOSSIER_RESULTATS / A.NOM_CLE).exists() and not (dossier / A.NOM_CLE).exists():
+            note("OK     clé de pseudonymes dans « Anonymisés »")
+        else:
+            ok = False
+            note("ÉCHEC clé de pseudonymes mal rangée")
+
+        # --- remise en clair
+        sortie, n, _ = A.remettre_noms(produits["Courrier Dubois.docx"])
+        if "DUBOIS" in texte_office(sortie) and "dubois" in sortie.name.lower():
+            note(f"OK     remise en clair ({n} étiquettes)")
+        else:
+            ok = False
+            note("ÉCHEC remise en clair")
+
+        # --- presse-papiers Windows (copier puis relire des fichiers) : avertissement seulement,
+        # car le serveur de fabrication n'a pas toujours de session de bureau complète
+        if sys.platform in ("win32", "darwin"):
+            try:
+                import tkinter, presse_papiers
+                fen = tkinter.Tk(); fen.withdraw()
+                attendus = [str(Path(produits["note.txt"]).resolve()), str(Path(produits["bail.pdf"]).resolve())]
+                presse_papiers.copier_fichiers(attendus, fen)
+                relus = presse_papiers.fichiers_copies(fen)
+                fen.destroy()
+                note("OK     presse-papiers (copier / coller des fichiers)" if [s.lower() for s in relus] ==
+                     [s.lower() for s in attendus] else f"ATTENTION presse-papiers : relu {relus}")
+            except Exception as e:
+                note(f"ATTENTION presse-papiers indisponible ici : {e}")
+
+        # --- mises à jour : lecture des numéros et choix du bon fichier (sans réseau)
+        import maj
+        fichiers = [{"name": "Anonymiseur-30-zip.zip"}, {"name": "Installer-Anonymiseur-30.exe"},
+                    {"name": "Anonymiseur-30-Mac.dmg"}]
+        attendu = {"win32": "Installer-Anonymiseur-30.exe", "darwin": "Anonymiseur-30-Mac.dmg"}.get(sys.platform)
+        choisi = (maj.fichier_pour_ce_systeme(fichiers) or {}).get("name")
+        if maj.numero("30/11/2026 - v24") == 24 and maj.numero("v31") == 31 and choisi == attendu:
+            note("OK     mises à jour (numéros de version, fichier pour cet ordinateur)")
+        else:
+            ok = False
+            note(f"ÉCHEC mises à jour : fichier choisi {choisi}, attendu {attendu}")
+
+        # --- interface (fenêtre ouverte puis refermée) : thèmes, panneau Personnaliser, bannière
+        if "--sans-interface" not in args:
+            import interface
+            app = interface.Application()
+            erreurs_tk = []
+            app.racine.report_callback_exception = lambda *e: erreurs_tk.append(
+                "".join(traceback.format_exception(*e)))
+            app.racine.after(600, app.ouvrir_personnaliser)
+            app.racine.after(900, lambda: app.changer_reglage("mode", "sombre"))
+            app.racine.after(1200, lambda: app.changer_reglage("palette", "indigo"))
+            app.racine.after(2300, lambda: app.changer_reglage("taille", "grande"))
+            app.racine.after(3300, lambda: app.file.put(("maj_trouvee", {
+                "numero": 99, "nom": "v99", "page": maj.PAGE, "fichier": {"name": "test.exe"}})))
+            app.racine.after(3800, lambda: app.changer_reglage("mode", "clair"))
+            if sys.platform == "win32":
+                app.racine.after(1500, lambda: app.afficher_onglet("fenetres"))
+                app.racine.after(3000, lambda: app.afficher_onglet("anonymiser"))
+            app.racine.after(4500, app.racine.destroy)
+            app.lancer()
+            if erreurs_tk:
+                ok = False
+                note("ÉCHEC interface :\n" + erreurs_tk[0])
+            note(f"OK     interface moderne : thèmes clair/sombre, couleurs, panneau Personnaliser, bannière de "
+                 f"mise à jour (glisser-déposer : {'oui' if interface.GLISSER_OK else 'NON'})")
+            if sys.platform != "win32":
+                pass  # l'onglet « Fermer les fenêtres » n'existe que sous Windows
+            elif app.outil_fenetres is None:
+                ok = False
+                note("ÉCHEC onglet « Fermer les fenêtres »")
+            else:
+                note(f"OK     onglet « Fermer les fenêtres » ({len(app.outil_fenetres.fenetres)} fenêtre(s) listée(s))")
+            if not interface.GLISSER_OK:
+                ok = False
+    except BaseException:
+        ok = False
+        note("ÉCHEC exception :\n" + traceback.format_exc())
+
+    note("RÉSULTAT : " + ("TOUT EST OK" if ok else "ÉCHEC"))
+    if journal:
+        journal.write_text("\n".join(lignes), encoding="utf-8")
+    return 0 if ok else 1

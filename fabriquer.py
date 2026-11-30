@@ -1,0 +1,30 @@
+"""Fabrique l'application avec PyInstaller : python fabriquer.py
+Résultat : dist/Anonymiseur/ (Anonymiseur.exe + _internal/). Tesseract est ajouté ensuite
+dans dist/Anonymiseur/_internal/tesseract par le script de fabrication Windows."""
+import sys
+import PyInstaller.__main__
+
+PAQUETS = ["spacy", "fr_core_news_md", "thinc", "srsly", "spacy_legacy", "spacy_loggers", "blis", "cymem",
+           "preshed", "murmurhash", "catalogue", "confection", "wasabi", "langcodes", "pymupdf",
+           "pptx", "docx", "openpyxl"]
+if sys.platform in ("win32", "darwin"):
+    PAQUETS.append("tkinterdnd2")  # le hook officiel de PyInstaller copie aussi les binaires tkdnd
+args = ["lancer.py", "--name", "Anonymiseur", "--onedir", "--noconfirm", "--clean",
+        "--hidden-import", "autotest", "--hidden-import", "interface", "--hidden-import", "anonymiser",
+        "--hidden-import", "fenetres", "--hidden-import", "echelle",
+        "--hidden-import", "presse_papiers", "--hidden-import", "version",
+        "--hidden-import", "metadonnees", "--hidden-import", "theme", "--hidden-import", "maj",
+        "--hidden-import", "PIL.ImageTk", "--hidden-import", "PIL._tkinter_finder",
+        "--collect-data", "certifi",
+        "--exclude-module", "torch", "--exclude-module", "matplotlib", "--exclude-module", "IPython",
+        "--exclude-module", "pandas", "--exclude-module", "scipy",
+        "--exclude-module", "cv2", "--exclude-module", "onnxruntime"]
+for p in PAQUETS:
+    args += ["--collect-all", p]
+if sys.platform == "darwin":
+    # Application Mac (.app) ; PyInstaller convertit l'icône .ico en .icns (Pillow)
+    args += ["--windowed", "--icon", "icone.ico", "--osx-bundle-identifier", "fr.usage-interne.anonymiseur"]
+if sys.platform == "win32":
+    args += ["--windowed", "--icon", "icone.ico",
+             "--hidden-import", "win32com.client", "--hidden-import", "pythoncom"]
+PyInstaller.__main__.run(args)

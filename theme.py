@@ -1,0 +1,472 @@
+"""Apparence de l'Anonymiseur : réglages personnalisables, palette et éléments graphiques modernes
+(cartes arrondies avec ombre portée, boutons arrondis, interrupteurs, sélecteurs).
+
+Les formes sont dessinées avec Pillow (contours lissés, ombres floutées) puis affichées par Tk :
+aucune bibliothèque d'interface supplémentaire n'est nécessaire.
+"""
+import json
+import os
+import sys
+import tkinter as tk
+from pathlib import Path
+
+from echelle import px
+
+MAC = sys.platform == "darwin"
+WINDOWS = sys.platform.startswith("win")
+
+# ------------------------------------------------------------------ réglages
+
+# Couleurs proposées : (nom affiché, accent principal, accent secondaire)
+PALETTES = {
+    "nuit": ("Nuit et or", "#0e2d39", "#a77d2f"),
+    "ocean": ("Océan", "#1565c0", "#00897b"),
+    "indigo": ("Indigo", "#4f46e5", "#db2777"),
+    "foret": ("Forêt", "#2e6b3f", "#b08d3c"),
+    "bordeaux": ("Bordeaux", "#8e2443", "#c9a227"),
+    "ardoise": ("Ardoise", "#334155", "#0ea5e9"),
+    "corail": ("Corail", "#d9480f", "#2f4858"),
+    "prune": ("Prune", "#6b2d5c", "#e0a100"),
+}
+POLICES = {
+    "moderne": ("Segoe UI Variable Text", "Segoe UI", "SF Pro Text", ".AppleSystemUIFont", "Helvetica Neue",
+                "Inter", "Noto Sans", "Ubuntu", "DejaVu Sans", "Arial"),
+    "elegante": ("Garamond", "EB Garamond", "Adobe Garamond Pro", "Cormorant Garamond", "Georgia",
+                 "Times New Roman", "DejaVu Serif"),
+}
+TAILLES = {"normale": 1.0, "grande": 1.15, "tres_grande": 1.3}
+ARRONDIS = {"carres": 3, "doux": 12, "ronds": 20}
+
+DEFAUT = {
+    "mode": "clair",          # clair, sombre, auto (suit Windows / macOS)
+    "palette": "nuit",
+    "accent_perso": None,     # couleur choisie à la main (remplace l'accent de la palette)
+    "police": "moderne",
+    "taille": "normale",
+    "arrondis": "doux",
+    "ombres": True,
+    "maj_auto": True,         # rechercher une mise à jour au démarrage
+    "derniere_verification": 0,
+}
+
+
+def dossier_reglages():
+    if os.environ.get("ANONYMISEUR_REGLAGES"):  # autotest : ne touche pas aux réglages de l'utilisateur
+        return Path(os.environ["ANONYMISEUR_REGLAGES"])
+    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
+    return Path(base) / "Anonymiseur"
+
+
+def charger():
+    reglages = dict(DEFAUT)
+    try:
+        lus = json.loads((dossier_reglages() / "apparence.json").read_text(encoding="utf-8"))
+        reglages.update({k: v for k, v in lus.items() if k in DEFAUT})
+    except Exception:  # noqa: BLE001 — premier lancement ou fichier abîmé : réglages d'origine
+        pass
+    return reglages
+
+
+def enregistrer(reglages):
+    try:
+        f = dossier_reglages() / "apparence.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(reglages, indent=1), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def systeme_sombre():
+    """Vrai si Windows ou macOS est réglé en mode sombre."""
+    try:
+        if WINDOWS:
+            import winreg
+            cle = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                 r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            return winreg.QueryValueEx(cle, "AppsUseLightTheme")[0] == 0
+        if MAC:
+            import subprocess
+            r = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True,
+                               timeout=2)
+            return "dark" in r.stdout.lower()
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+# ------------------------------------------------------------------ couleurs
+
+def rvb(couleur):
+    couleur = couleur.lstrip("#")
+    return tuple(int(couleur[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def hexa(c):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, round(v))) for v in c)
+
+
+def melange(a, b, t):
+    """Couleur entre a (t=0) et b (t=1)."""
+    ca, cb = rvb(a), rvb(b)
+    return hexa(ca[i] + (cb[i] - ca[i]) * t for i in range(3))
+
+
+def luminance(c):
+    def canal(v):
+        v /= 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (canal(v) for v in rvb(c))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contraste(a, b):
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+class Theme:
+    """Toutes les couleurs, polices et tailles, calculées à partir des réglages."""
+
+    def __init__(self, reglages, racine=None):
+        self.reglages = reglages
+        sombre = reglages["mode"] == "sombre" or (reglages["mode"] == "auto" and systeme_sombre())
+        self.sombre = sombre
+        _, accent, second = PALETTES.get(reglages["palette"], PALETTES["nuit"])
+        if reglages.get("accent_perso"):
+            accent = reglages["accent_perso"]
+        self.accent_bandeau = accent  # le bandeau garde la couleur d'origine (texte blanc dessus)
+        if sombre:
+            self.fond, self.carte, self.carte_haute = "#121418", "#1c2027", "#252a33"
+            self.bordure, self.texte, self.discret = "#2e343d", "#e9ebee", "#9aa3ae"
+            # accent très foncé (bleu nuit, ardoise) : en mode sombre, la couleur secondaire passe devant
+            if luminance(accent) < 0.06 and luminance(second) > luminance(accent):
+                accent, second = second, accent
+            # accent trop sombre sur fond sombre : éclairci jusqu'à être lisible
+            while contraste(accent, self.carte) < 3.2 and luminance(accent) < 0.9:
+                accent = melange(accent, "#ffffff", 0.12)
+            while contraste(second, self.carte) < 3.2 and luminance(second) < 0.9:
+                second = melange(second, "#ffffff", 0.12)
+        else:
+            self.fond, self.carte, self.carte_haute = "#f3f1ec", "#ffffff", "#faf8f4"
+            self.bordure, self.texte, self.discret = "#e4dfd5", "#1d2733", "#6e7480"
+        self.accent, self.second = accent, second
+        self.accent_survol = melange(accent, "#000000" if not sombre else "#ffffff", 0.14)
+        self.second_survol = melange(second, "#000000" if not sombre else "#ffffff", 0.14)
+        self.sur_accent = "#ffffff" if contraste("#ffffff", accent) >= contraste("#111111", accent) else "#111111"
+        self.sur_second = "#ffffff" if contraste("#ffffff", second) >= contraste("#111111", second) else "#111111"
+        self.accent_doux = melange(accent, self.carte, 0.86)
+        self.accent_doux_survol = melange(accent, self.carte, 0.76)
+        self.neutre = melange(self.texte, self.carte, 0.92)       # boutons discrets
+        self.neutre_survol = melange(self.texte, self.carte, 0.86)
+        self.inactif_fond = melange(self.texte, self.carte, 0.94)
+        self.inactif_texte = melange(self.texte, self.carte, 0.55)
+        self.vert, self.ambre, self.rouge = ("#5cc28a", "#f0b153", "#ef7b6c") if sombre else \
+            ("#2f7d4f", "#a65f12", "#b23a2a")
+        self.vert_doux = melange(self.vert, self.carte, 0.88)
+        self.ambre_doux = melange(self.ambre, self.carte, 0.88)
+        self.rouge_doux = melange(self.rouge, self.carte, 0.88)
+        self.info_doux = melange(self.texte, self.carte, 0.95)
+        if sombre and luminance(self.accent_bandeau) > 0.25:  # accent clair : bandeau assombri
+            self.accent_bandeau = melange(self.accent_bandeau, "#000000", 0.35)
+        self.bandeau_haut = self.accent_bandeau
+        self.bandeau_bas = melange(self.accent_bandeau, "#000000", 0.38) if sombre else \
+            melange(self.accent_bandeau, second, 0.35)
+        self.sur_bandeau = "#ffffff" if contraste("#ffffff", self.accent_bandeau) >= 3 else "#111111"
+        self.rayon = ARRONDIS.get(reglages["arrondis"], 12)
+        self.ombres = bool(reglages["ombres"])
+        self.taille = TAILLES.get(reglages["taille"], 1.0)
+        self.police = "TkDefaultFont"
+        if racine is not None:
+            from tkinter import font as tkfont
+            installees = {f.lower(): f for f in tkfont.families(racine)}
+            liste = POLICES.get(reglages["police"], POLICES["moderne"])
+            self.police = next((installees[p.lower()] for p in liste if p.lower() in installees), "TkDefaultFont")
+        self.elegante = reglages["police"] == "elegante"
+
+    def f(self, taille, *style):
+        """Police à la bonne taille (réglage « taille du texte » compris)."""
+        bonus = 1 if self.elegante else 0  # le Garamond paraît plus petit à taille égale
+        return (self.police, round((taille + bonus) * self.taille)) + style
+
+
+# ------------------------------------------------------------------ dessin (Pillow)
+
+_cache = {}
+SUR = 3  # suréchantillonnage : contours bien lisses
+
+
+def _rect_arrondi(taille, rayon, couleur, bord=None, epaisseur=1):
+    from PIL import Image, ImageDraw
+    l, h = taille
+    img = Image.new("RGBA", (l * SUR, h * SUR), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    r = max(0, min(rayon * SUR, l * SUR // 2, h * SUR // 2))
+    d.rounded_rectangle((0, 0, l * SUR - 1, h * SUR - 1), radius=r, fill=couleur,
+                        outline=bord, width=epaisseur * SUR if bord else 0)
+    return img.resize((l, h), Image.LANCZOS)
+
+
+def image_carte(l, h, th, couleur=None, fond=None, ombre=True, bord=True, rayon=None):
+    """Fond d'une carte : rectangle arrondi + ombre douce, posé sur la couleur du parent."""
+    from PIL import Image, ImageFilter
+    couleur = couleur or th.carte
+    fond = fond or th.fond
+    rayon = px(th.rayon if rayon is None else rayon)
+    ombre = ombre and th.ombres
+    cle = ("carte", l, h, couleur, fond, ombre, bord, rayon, th.sombre)
+    if cle in _cache:
+        return _cache[cle]
+    m = marge_ombre(th) if ombre else 0
+    img = Image.new("RGBA", (l, h), rvb(fond) + (255,))
+    if ombre and l > 2 * m and h > 2 * m:
+        flou = px(7)
+        calque = Image.new("RGBA", (l, h), (0, 0, 0, 0))
+        forme = _rect_arrondi((l - 2 * m, h - 2 * m), rayon, (0, 0, 0, 110 if th.sombre else 46))
+        calque.alpha_composite(forme, (m, m + px(3)))
+        calque = calque.filter(ImageFilter.GaussianBlur(flou))
+        img.alpha_composite(calque)
+    if l > 2 * m and h > 2 * m:
+        bordure = rvb(th.bordure) + (255,) if bord else None
+        img.alpha_composite(_rect_arrondi((l - 2 * m, h - 2 * m), rayon, rvb(couleur) + (255,), bordure), (m, m))
+    resultat = img.convert("RGB")
+    if len(_cache) > 300:
+        _cache.clear()
+    _cache[cle] = resultat
+    return resultat
+
+
+def marge_ombre(th):
+    return px(10) if th.ombres else px(1)
+
+
+def image_pilule(l, h, couleur, fond, rayon, bord=None):
+    from PIL import Image
+    cle = ("pilule", l, h, couleur, fond, rayon, bord)
+    if cle not in _cache:
+        img = Image.new("RGBA", (l, h), rvb(fond) + (255,))
+        img.alpha_composite(_rect_arrondi((l, h), rayon, rvb(couleur) + (255,),
+                                          rvb(bord) + (255,) if bord else None))
+        _cache[cle] = img.convert("RGB")
+    return _cache[cle]
+
+
+def image_interrupteur(actif, th, fond):
+    from PIL import Image, ImageDraw
+    l, h = px(38), px(22)
+    cle = ("inter", actif, th.accent, th.neutre_survol, fond, l, h)
+    if cle in _cache:
+        return _cache[cle]
+    piste = th.accent if actif else melange(th.texte, th.carte, 0.75)
+    img = Image.new("RGBA", (l, h), rvb(fond) + (255,))
+    img.alpha_composite(_rect_arrondi((l, h), h // 2, rvb(piste) + (255,)))
+    grand = Image.new("RGBA", (l * SUR, h * SUR), (0, 0, 0, 0))
+    d = ImageDraw.Draw(grand)
+    marge = 3 * SUR
+    diam = h * SUR - 2 * marge
+    x = l * SUR - marge - diam if actif else marge
+    d.ellipse((x, marge, x + diam, marge + diam), fill=(255, 255, 255, 255))
+    img.alpha_composite(grand.resize((l, h), Image.LANCZOS))
+    _cache[cle] = img.convert("RGB")
+    return _cache[cle]
+
+
+def image_pastille(couleur, fond, taille, choisie, anneau):
+    from PIL import Image, ImageDraw
+    cle = ("pastille", couleur, fond, taille, choisie, anneau)
+    if cle not in _cache:
+        s = taille * SUR
+        img = Image.new("RGBA", (s, s), rvb(fond) + (255,))
+        d = ImageDraw.Draw(img)
+        if choisie:
+            d.ellipse((0, 0, s - 1, s - 1), fill=rvb(anneau) + (255,))
+            d.ellipse((3 * SUR, 3 * SUR, s - 1 - 3 * SUR, s - 1 - 3 * SUR), fill=rvb(fond) + (255,))
+        d.ellipse((5 * SUR, 5 * SUR, s - 1 - 5 * SUR, s - 1 - 5 * SUR), fill=rvb(couleur) + (255,))
+        _cache[cle] = img.resize((taille, taille), Image.LANCZOS).convert("RGB")
+    return _cache[cle]
+
+
+def image_degrade(l, h, haut, bas):
+    """Dégradé diagonal (bandeau)."""
+    from PIL import Image
+    cle = ("degrade", l, h, haut, bas)
+    if cle not in _cache:
+        a, b = rvb(haut), rvb(bas)
+        petit = Image.new("RGB", (64, 16))
+        for x in range(64):
+            for y in range(16):
+                t = min(1.0, (x / 63) * 0.75 + (y / 15) * 0.25)
+                petit.putpixel((x, y), tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3)))
+        _cache[cle] = petit.resize((max(1, l), max(1, h)), Image.BILINEAR)
+    return _cache[cle]
+
+
+def photo(image):
+    from PIL import ImageTk
+    return ImageTk.PhotoImage(image)
+
+
+# ------------------------------------------------------------------ éléments d'interface
+
+def couleur_de(widget):
+    try:
+        return widget.cget("bg")
+    except tk.TclError:
+        return "#ffffff"
+
+
+class Carte(tk.Frame):
+    """Carte arrondie avec ombre portée. Le contenu se place dans .interieur."""
+
+    def __init__(self, parent, th, couleur=None, ombre=True, bord=True, marge=12, rayon=None):
+        fond = couleur_de(parent)
+        super().__init__(parent, bg=fond, bd=0, highlightthickness=0)
+        self.th, self.couleur, self.fond = th, couleur or th.carte, fond
+        self.ombre, self.bord, self.rayon = ombre and th.ombres, bord, rayon
+        self._fond = tk.Label(self, bd=0, bg=fond)
+        self._fond.place(x=0, y=0, relwidth=1, relheight=1)
+        m = marge_ombre(th) if self.ombre else px(1)
+        inset = px(max(2, (th.rayon if rayon is None else rayon) // 3)) + px(marge)
+        self.interieur = tk.Frame(self, bg=self.couleur, bd=0, highlightthickness=0)
+        self.interieur.pack(fill="both", expand=True, padx=m + inset, pady=(m + inset, m + inset + px(2)))
+        self._prevu = None
+        self._taille = None
+        self.bind("<Configure>", self._planifier)
+
+    def _planifier(self, evenement=None):
+        if self._prevu is None:
+            self._prevu = self.after(15, self._dessiner)
+
+    def _dessiner(self):
+        self._prevu = None
+        l, h = self.winfo_width(), self.winfo_height()
+        if l < 4 or h < 4 or (l, h) == self._taille:
+            return
+        self._taille = (l, h)
+        self._img = photo(image_carte(l, h, self.th, self.couleur, self.fond, self.ombre, self.bord, self.rayon))
+        self._fond.configure(image=self._img)
+
+
+class Bouton(tk.Label):
+    """Bouton arrondi. Variantes : plein (accent), second, doux (teinté), neutre, fantome, danger."""
+
+    def __init__(self, parent, th, texte, commande=None, variante="plein", petit=False, largeur=None,
+                 icone=None):
+        self.th, self.commande, self.variante_nom = th, commande, variante
+        self.fond = couleur_de(parent)
+        self.actif = True
+        self.survol = False
+        self.texte = (icone + "  " if icone else "") + texte
+        self.petit = petit
+        self.largeur_min = largeur
+        super().__init__(parent, bd=0, bg=self.fond, cursor="hand2", compound="center", text=self.texte,
+                         font=th.f(10 if petit else 11, "bold"), padx=0, pady=0)
+        self.bind("<Enter>", lambda e: self._etat(survol=True))
+        self.bind("<Leave>", lambda e: self._etat(survol=False))
+        self.bind("<Button-1>", self._clic)
+        self._dessiner()
+
+    def couleurs(self):
+        th, v = self.th, self.variante_nom
+        if not self.actif:
+            return th.inactif_fond, th.inactif_texte
+        table = {
+            "plein": (th.accent_survol if self.survol else th.accent, th.sur_accent),
+            "second": (th.second_survol if self.survol else th.second, th.sur_second),
+            "doux": (th.accent_doux_survol if self.survol else th.accent_doux, th.accent),
+            "neutre": (th.neutre_survol if self.survol else th.neutre, th.texte),
+            "fantome": (th.neutre if self.survol else self.fond, th.texte),
+            "danger": (melange(th.rouge, "#000000", 0.12) if self.survol else th.rouge, "#ffffff"),
+        }
+        return table.get(v, table["plein"])
+
+    def _dessiner(self):
+        from tkinter import font as tkfont
+        police = tkfont.Font(font=self.cget("font"))
+        h = px(30 if self.petit else 36) + round((self.th.taille - 1) * px(14))
+        l = police.measure(self.texte) + px(30 if self.petit else 38)
+        if self.largeur_min:
+            l = max(l, px(self.largeur_min))
+        fond, texte = self.couleurs()
+        rayon = min(px(self.th.rayon), h // 2) if self.th.rayon > 3 else px(3)
+        self._img = photo(image_pilule(l, h, fond, self.fond, rayon))
+        self.configure(image=self._img, fg=texte, width=l, height=h,
+                       cursor="hand2" if self.actif else "arrow")
+
+    def _etat(self, survol):
+        self.survol = survol
+        self._dessiner()
+
+    def _clic(self, evenement=None):
+        if self.actif and self.commande:
+            self.commande()
+
+    def activer(self, actif=True):
+        self.actif = actif
+        self._dessiner()
+
+    def variante(self, variante):
+        self.variante_nom = variante
+        self._dessiner()
+
+
+class Interrupteur(tk.Frame):
+    """Interrupteur moderne avec son libellé ; relié à une BooleanVar."""
+
+    def __init__(self, parent, th, texte, variable, commande=None, aide=None):
+        fond = couleur_de(parent)
+        super().__init__(parent, bg=fond, cursor="hand2")
+        self.th, self.variable, self.commande, self.fond = th, variable, commande, fond
+        self.bouton = tk.Label(self, bd=0, bg=fond)
+        self.bouton.pack(side="right", padx=(px(10), 0))
+        textes = tk.Frame(self, bg=fond)
+        textes.pack(side="left", fill="x", expand=True)
+        self.libelle = tk.Label(textes, text=texte, bg=fond, fg=th.texte, font=th.f(10), anchor="w",
+                                justify="left")
+        self.libelle.pack(fill="x")
+        widgets = [self, self.bouton, textes, self.libelle]
+        if aide:
+            a = tk.Label(textes, text=aide, bg=fond, fg=th.discret, font=th.f(9), anchor="w", justify="left")
+            a.pack(fill="x")
+            widgets.append(a)
+        for w in widgets:
+            w.bind("<Button-1>", self._basculer)
+        self._trace = variable.trace_add("write", lambda *a: self._dessiner())
+        self.bind("<Destroy>", self._fin, add="+")
+        self._dessiner()
+
+    def _fin(self, evenement):
+        if evenement.widget is self:
+            try:
+                self.variable.trace_remove("write", self._trace)
+            except (tk.TclError, ValueError):
+                pass
+
+    def _dessiner(self):
+        try:
+            self._img = photo(image_interrupteur(bool(self.variable.get()), self.th, self.fond))
+            self.bouton.configure(image=self._img)
+        except tk.TclError:
+            pass
+
+    def _basculer(self, evenement=None):
+        self.variable.set(not self.variable.get())
+        if self.commande:
+            self.commande()
+
+
+class Selecteur(tk.Frame):
+    """Choix exclusif en « pilules » (ex. Clair / Sombre / Automatique)."""
+
+    def __init__(self, parent, th, choix, valeur, commande, petit=True):
+        fond = couleur_de(parent)
+        super().__init__(parent, bg=fond)
+        self.boutons = {}
+        for cle, libelle in choix:
+            b = Bouton(self, th, libelle, lambda c=cle: commande(c), variante="plein" if cle == valeur else "neutre",
+                       petit=petit)
+            b.pack(side="left", padx=(0, px(6)))
+            self.boutons[cle] = b
+
+    def choisir(self, valeur):
+        for cle, b in self.boutons.items():
+            b.variante("plein" if cle == valeur else "neutre")

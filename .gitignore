@@ -1,0 +1,15 @@
+build/
+dist/
+sortie/
+__pycache__/
+*.spec
+# Jamais de documents ni de clés dans le dépôt
+Anonymisés/
+Remis en clair/
+cle_pseudonymes_*.json
+correspondances.json
+*.pdf
+*.docx
+*.xlsx
+*.pptx
+portable_build/

@@ -1,0 +1,15 @@
+﻿ANONYMISEUR — version ZIP (sans installateur)
+=============================================
+
+À utiliser si l'installateur .exe affiche « Impossible d'exécuter un fichier
+depuis le dossier temporaire » (poste protégé par votre service informatique).
+
+1. Clic droit sur le fichier zip > « Extraire tout ».
+2. Dans le dossier extrait, double-cliquez sur « Installer.bat ».
+   L'Anonymiseur est copié dans votre compte (aucun droit administrateur),
+   avec un raccourci dans le menu Démarrer et sur le Bureau, puis il s'ouvre.
+3. Vous pouvez ensuite supprimer le dossier extrait et le zip.
+
+Mise à jour : refaites la même chose avec le nouveau zip.
+Désinstallation : « Desinstaller.bat » dans %LOCALAPPDATA%\Programs\Anonymiseur.
+Vos documents et vos clés de pseudonymes ne sont jamais touchés.
