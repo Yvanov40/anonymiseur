@@ -54,6 +54,7 @@ class Lecteur(tk.Toplevel):
         self.filtre = tk.StringVar()
         self.filtre.trace_add("write", lambda *a: self.remplir_table())
         self.parcours = {}      # étiquette -> rang de la prochaine occurrence à montrer
+        self.occupe = False     # analyse de documents ajoutés en cours
 
         self.construire()
         self.after(50, self.mise_en_page)
@@ -85,6 +86,11 @@ class Lecteur(tk.Toplevel):
         gauche.pack(side="left", fill="y")
         tk.Label(gauche.interieur, text="Documents", bg=th.carte, fg=th.texte, font=th.f(10, "bold"),
                  anchor="w").pack(fill="x", pady=(0, px(6)))
+        Bouton(gauche.interieur, th, "Ajouter des PDF", self.choisir_fichiers, "doux", petit=True, largeur=180,
+               icone="＋").pack(side="bottom", fill="x", pady=(px(8), 0))
+        self.aide_depot = tk.Label(gauche.interieur, text="ou glissez des PDF\nsur cette fenêtre", bg=th.carte,
+                                   fg=th.discret, font=th.f(8), justify="center")
+        self.aide_depot.pack(side="bottom", fill="x")
         self.liste_docs = tk.Frame(gauche.interieur, bg=th.carte, width=px(190))
         self.liste_docs.pack(fill="y", expand=True)
 
@@ -146,6 +152,83 @@ class Lecteur(tk.Toplevel):
             self.table.bind(seq, lambda e: self._molette_table(e))
         self.remplir_docs()
         self.remplir_table()
+        self.activer_depot([self, self.toile, self.liste_docs, gauche.interieur, self.toile_table, self.table,
+                            droite.interieur, centre.interieur])
+
+    # ------------------------------------------------------------ ajout de documents
+
+    def activer_depot(self, widgets):
+        """Glisser des PDF n'importe où sur la fenêtre : ils sont ajoutés et comparés automatiquement."""
+        try:
+            from tkinterdnd2 import DND_FILES
+        except ImportError:
+            return
+        for w in widgets:
+            try:
+                w.drop_target_register(DND_FILES)
+                w.dnd_bind("<<Drop>>", lambda e: self.ajouter_fichiers(self.tk.splitlist(e.data)))
+                w.dnd_bind("<<DropEnter>>", lambda e: self.etat.configure(
+                    text="Lâchez les PDF : ils seront ajoutés et comparés avec les documents ouverts."))
+            except Exception:  # noqa: BLE001 — glisser-déposer indisponible : le bouton reste
+                pass
+
+    def choisir_fichiers(self):
+        from tkinter import filedialog
+        fichiers = filedialog.askopenfilenames(parent=self, title="Ajouter des PDF à la relecture",
+                                               filetypes=[("PDF", "*.pdf"), ("Tous les fichiers", "*.*")])
+        if fichiers:
+            self.ajouter_fichiers(fichiers)
+
+    def ajouter_fichiers(self, chemins):
+        import re
+        from pathlib import Path
+        if self.occupe:
+            self.etat.configure(text="Une analyse est déjà en cours : patientez quelques instants.")
+            return
+        ouverts = {a.chemin.resolve() for a in self.session.analyses}
+        pdfs, ignores = [], 0
+        for c in map(Path, chemins):
+            for f in (sorted(c.rglob("*.pdf")) if c.is_dir() else [c]):
+                if (f.suffix.lower() != ".pdf" or not f.exists()
+                        or re.search(r"_(caviarde|anonymise)(_INCOMPLET)?$", f.stem)):
+                    ignores += 1
+                elif f.resolve() in ouverts:
+                    ignores += 1
+                elif f not in pdfs:
+                    pdfs.append(f)
+        if not pdfs:
+            self.etat.configure(text="Rien à ajouter : seuls les PDF d’origine, pas encore ouverts, sont ajoutés.")
+            return
+        self.occupe = True
+        self.configure(cursor="watch")
+        self.etat.configure(text=f"Analyse de {len(pdfs)} PDF ajouté(s) et comparaison avec les documents ouverts…")
+        self.app.travaux.put(("ajouter_relecture", (self.session, pdfs), None))
+
+    def progression(self, texte):
+        if self.occupe:
+            self.etat.configure(text=f"Ajout en cours — {texte}")
+
+    def ajout_termine(self, preparation):
+        """Résultat de l'analyse en arrière-plan : appliqué ici (les corrections déjà faites sont gardées)."""
+        self.occupe = False
+        self.configure(cursor="")
+        if preparation is None:
+            self.etat.configure(text="L’ajout n’a pas abouti (voir le Suivi de la fenêtre principale).")
+            return
+        avant = len(self.session.analyses)
+        n, anciennes = self.session.integrer(preparation)
+        for a in self.session.analyses[avant:]:
+            self.affichage.append(self.pymupdf.open(a.chemin))
+        self.remplir_docs()
+        self.remplir_table()
+        if len(self.session.analyses) > avant:
+            self.ouvrir(avant)
+        self.dessiner()
+        message = f"✓ {len(self.session.analyses) - avant} PDF ajouté(s) : {n} nouvelle(s) bande(s)"
+        if anciennes:
+            message += f", dont {anciennes} dans les documents déjà ouverts (noms trouvés dans les nouveaux)"
+        self.etat.configure(text=message + ".")
+        self.app.ecrire(message + ".")
 
     def _indication(self, champ, texte):
         th = self.th
@@ -328,6 +411,10 @@ class Lecteur(tk.Toplevel):
         return None
 
     def appui(self, e):
+        if self.occupe:
+            self.depart = None
+            self.etat.configure(text="Analyse des documents ajoutés en cours : les corrections reprennent juste après.")
+            return
         x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         self.depart = (x, y)
         self.toile.delete("selection")
@@ -524,6 +611,9 @@ class Lecteur(tk.Toplevel):
     # ------------------------------------------------------------ export, fermeture
 
     def exporter(self):
+        if self.occupe:
+            self.etat.configure(text="Attendez la fin de l’analyse des documents ajoutés avant d’exporter.")
+            return
         self.etat.configure(text="Export en cours…")
         self.app.travaux.put(("exporter_relecture", self.session, None))
 

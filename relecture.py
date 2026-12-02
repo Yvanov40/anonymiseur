@@ -49,10 +49,13 @@ class Session:
         self.bandes = []
         self.modifie = False
         self.exporte = False
+        self.desactivees = set()   # données laissées visibles partout (gardé pour les documents ajoutés)
+        self.manuels = []          # textes masqués « partout » à la main (rejoués sur les documents ajoutés)
 
     # ------------------------------------------------------------ analyse
 
     def analyser(self, progression=None):
+        """Première ouverture : clé du dossier chargée, puis lecture et comparaison de tous les documents."""
         anon = self.anon
         anon.alertes, anon.page, anon.stats, anon.utilisees = {}, None, {}, set()
         # Clé du dossier du premier document : mêmes étiquettes que lors des traitements précédents
@@ -60,10 +63,19 @@ class Session:
         donnees = A.lire_cle(cle)
         anon.charger_table(donnees["table"], donnees.get("alias"), donnees.get("onglets"))
         anon.originaux = {k: v["valeur"] for k, v in donnees["etiquettes"].items()}
-        lisibles = []
+        chemins, self.chemins = self.chemins, []
+        self.integrer(self.preparer_ajout(chemins, progression))
+
+    def preparer_ajout(self, chemins, progression=None):
+        """Lecture de nouveaux documents (en arrière-plan) puis repérage dans TOUS les documents, anciens
+        compris : un nom vu dans un nouveau document est aussi masqué dans ceux déjà ouverts.
+        Ne modifie pas la session : le résultat est appliqué ensuite par integrer() (dans la fenêtre)."""
+        anon = self.anon
+        deja_ouverts = {c.resolve() for c in self.chemins}
+        chemins = [Path(c) for c in dict.fromkeys(chemins) if Path(c).resolve() not in deja_ouverts]
         # nombre total de pages, pour afficher l'avancement (l'OCR des scans peut prendre plusieurs minutes)
         pages = []
-        for chemin in self.chemins:
+        for chemin in chemins:
             try:
                 import pymupdf
                 with pymupdf.open(chemin) as d:
@@ -71,13 +83,14 @@ class Session:
             except Exception:  # noqa: BLE001
                 pages.append(1)
         total = max(1, sum(pages))
-        for i, chemin in enumerate(self.chemins):
+        nouvelles, lisibles = [], []
+        for i, chemin in enumerate(chemins):
             deja = sum(pages[:i])
 
             def suivi(page, n, ocr, i=i, chemin=chemin, deja=deja):
                 if progression:
                     pourcent = (deja + page) * 100 // total
-                    progression(f"{pourcent} % — document {i + 1}/{len(self.chemins)} ({chemin.name}), "
+                    progression(f"{pourcent} % — document {i + 1}/{len(chemins)} ({chemin.name}), "
                                 f"page {page + 1}/{n}" + (" : lecture du scan (OCR)" if ocr else ""))
             try:
                 analyse = A.analyser_pdf(chemin, anon, progression=suivi)
@@ -87,16 +100,40 @@ class Session:
                 except Exception as e:  # noqa: BLE001
                     self.journal(f"✗ {chemin.name} : illisible ({str(e)[:80]})")
                     continue
-            self.analyses.append(analyse)
+            nouvelles.append(analyse)
             lisibles.append(chemin)
-        self.chemins = lisibles
         # 2e passage, une fois TOUS les documents lus : un nom vu dans le 3e document est masqué dans le 1er
-        for i, analyse in enumerate(self.analyses):
+        bandes = {}
+        for i, analyse in enumerate(self.analyses + nouvelles):
             if progression:
-                progression(f"100 % — repérage des données dans {analyse.chemin.name}")
-            for page, bandes in A.bandes_pdf(analyse, anon).items():
-                for x0, y0, x1, y1, etiquette, valeur in bandes:
-                    self.bandes.append(Bande(i, page, x0, y0, x1, y1, etiquette, valeur))
+                progression(f"100 % — comparaison et repérage dans {analyse.chemin.name}")
+            bandes[i] = A.bandes_pdf(analyse, anon)
+        return {"chemins": lisibles, "analyses": nouvelles, "bandes": bandes}
+
+    def integrer(self, preparation):
+        """Applique un ajout préparé. Les corrections faites à la main sont gardées : données laissées
+        visibles, bandes retirées, zones dessinées ; les textes masqués « partout » le sont aussi dans les
+        nouveaux documents. Renvoie (nouvelles bandes, dont dans les documents déjà ouverts)."""
+        debut = len(self.analyses)
+        self.analyses += preparation["analyses"]
+        self.chemins += preparation["chemins"]
+        connues = {(b.doc, b.page, round(b.x0), round(b.y0), round(b.x1), round(b.y1)) for b in self.bandes}
+        ajoutees = anciennes = 0
+        for doc, pages in preparation["bandes"].items():
+            for page, liste in pages.items():
+                for x0, y0, x1, y1, etiquette, valeur in liste:
+                    if (doc, page, round(x0), round(y0), round(x1), round(y1)) in connues:
+                        continue
+                    bande = Bande(doc, page, x0, y0, x1, y1, etiquette, valeur)
+                    bande.actif = bande.base not in self.desactivees
+                    self.bandes.append(bande)
+                    ajoutees += 1
+                    anciennes += doc < debut
+        for texte, type_ in self.manuels:  # corrections « partout » appliquées aux nouveaux documents
+            ajoutees += self.masquer_partout(texte, type_, docs=range(debut, len(self.analyses)), noter=False)
+        if debut and preparation["analyses"]:
+            self.modifie = True
+        return ajoutees, anciennes
 
     # ------------------------------------------------------------ table de correspondance
 
@@ -125,6 +162,7 @@ class Session:
         for b in self.bandes:
             if b.base == base:
                 b.actif = actif
+        (self.desactivees.discard if actif else self.desactivees.add)(base)
         self.modifie = True
 
     def basculer_bande(self, bande, actif):
@@ -161,14 +199,19 @@ class Session:
         self.bandes += nouvelles
         return nouvelles
 
-    def masquer_partout(self, texte, type_):
+    def masquer_partout(self, texte, type_, docs=None, noter=True):
         """Masque le texte dans TOUS les documents (même code partout). Renvoie le nombre d'endroits."""
         cible = _jetons(texte)
         if not cible:
             return 0
         etiquette = self.anon._etiquette(type_, texte)
+        self.desactivees.discard(A.base_etiquette(etiquette))
+        if noter:
+            self.manuels.append((texte, type_))
         n = 0
         for doc, analyse in enumerate(self.analyses):
+            if docs is not None and doc not in docs:
+                continue
             for page, mots in analyse.mots.items():
                 jetons = [(j, i) for i, m in enumerate(mots) for j in _jetons(m[4])]
                 k = 0

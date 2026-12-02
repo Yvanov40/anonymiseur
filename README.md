@@ -26,6 +26,12 @@ tous les PDF). On corrige à la souris avant d'exporter :
 - table : interrupteur pour masquer / laisser visible partout, clic sur une ligne pour voir où elle est ;
 - « Voir le texte sous les bandes » pour vérifier ce qui est masqué.
 
+**Ajouter des PDF en cours de relecture** : bouton « ＋ Ajouter des PDF » ou glisser-déposer n'importe où
+sur la fenêtre (ou dans la fenêtre principale). Les nouveaux documents sont analysés et comparés
+automatiquement : un nom trouvé dans un nouveau document est aussi masqué dans ceux déjà ouverts, avec le
+même code. Les corrections déjà faites sont gardées (données laissées visibles, textes masqués « partout »
+rejoués sur les nouveaux documents, zones dessinées).
+
 « Exporter les PDF caviardés » produit les PDF (vrai caviardage, comme d'habitude) dans « Anonymisés » et
 complète la clé de pseudonymes. On peut continuer à corriger et exporter de nouveau.
 

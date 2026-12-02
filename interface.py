@@ -633,8 +633,9 @@ class Application:
             self.ecrire("Aucun PDF à relire dans ce dépôt.", "info")
             return
         if self.lecteur is not None and self.lecteur.winfo_exists():
-            self.ecrire("✗ Une relecture est déjà ouverte : terminez-la (Fermer) avant d’en commencer une autre.")
-            self.lecteur.lift()
+            # relecture déjà ouverte : les PDF y sont ajoutés et comparés avec ceux déjà ouverts
+            self.afficher_lecteur()
+            self.lecteur.ajouter_fichiers(pdfs)
             return
         self.travaux.put(("relire", pdfs, self.options()))
         self.ecrire(f"{len(pdfs)} PDF à relire : analyse en cours…", "info")
@@ -715,6 +716,16 @@ class Application:
                         self.file.put(("etat", "Relecture ouverte : corrigez puis « Exporter les PDF caviardés »."))
                 except Exception as e:
                     self.file.put(("erreur", ("Relecture impossible", e)))
+                self.file.put(("fin", None))
+                continue
+            if genre == "ajouter_relecture":
+                session, chemins = fichiers
+                try:
+                    preparation = session.preparer_ajout(chemins, progression=lambda t: self.file.put(("etat", t)))
+                except Exception as e:
+                    preparation = None
+                    self.file.put(("erreur", ("Ajout à la relecture impossible", e)))
+                self.file.put(("relecture_ajout", preparation))
                 self.file.put(("fin", None))
                 continue
             if genre == "exporter_relecture":
@@ -840,6 +851,11 @@ class Application:
             self.ecrire(valeur)
         elif genre == "etat":
             self.afficher_etat(valeur)
+            if self.lecteur is not None and self.lecteur.winfo_exists():
+                self.lecteur.progression(valeur)
+        elif genre == "relecture_ajout":
+            if self.lecteur is not None and self.lecteur.winfo_exists():
+                self.lecteur.ajout_termine(valeur)
         elif genre == "dossier":
             self.dernier_dossier = valeur
             self.bouton.activer(True)

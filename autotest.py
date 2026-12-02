@@ -270,6 +270,17 @@ def autotest(args):
             note(f"ÉCHEC relecture : personne={personne and sorted(personne['docs'])}, ajout={n_ajout}, "
                  f"encore lisible={lisibles}, référence laissée visible={reference}")
 
+        # --- ajout de PDF à une relecture ouverte : comparaison avec les documents déjà ouverts
+        s3 = relecture.Session(anon, [dossier / "relecture" / "b.pdf"], journal=lambda t: None)
+        s3.analyser()
+        n3, anciennes = s3.integrer(s3.preparer_ajout([dossier / "relecture" / "a.pdf", dossier / "relecture" / "b.pdf"]))
+        s3.fermer()
+        if len(s3.analyses) == 2 and n3 > 0:
+            note(f"OK     ajout de PDF à la relecture ({n3} bandes, dont {anciennes} dans le document déjà ouvert)")
+        else:
+            ok = False
+            note(f"ÉCHEC ajout à la relecture : {len(s3.analyses)} document(s), {n3} bande(s)")
+
         # --- numéros de contrat
         rates = [t for t, secret in CONTRATS if secret in anon.anonymiser(t)[0]]
         trop = [t for t in CONTRATS_GARDES if anon.anonymiser(t)[0] != t]
