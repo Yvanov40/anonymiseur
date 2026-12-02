@@ -1668,7 +1668,7 @@ class AnalysePDF:
             pass
 
 
-def analyser_pdf(chemin, anon, secours=False):
+def analyser_pdf(chemin, anon, secours=False, progression=None):
     """1er passage : lecture de toutes les pages et repérage des noms, pour qu'un nom vu page 10 soit aussi
     masqué page 2 (et, dans la relecture, dans les autres documents). L'OCR n'est fait qu'une fois."""
     pymupdf, src = ouvrir_pdf(chemin, reparer=secours)
@@ -1679,6 +1679,8 @@ def analyser_pdf(chemin, anon, secours=False):
         print(f"  … OCR de {len(a.scans)} page(s) scannée(s), patience (quelques secondes par page)")
     for page in src:
         anon.page = page.number + 1
+        if progression:
+            progression(page.number, len(src), page.number in a.scans and ocr)
         if page.number in a.scans:
             image = rendu_sur(page)
             if image is None:

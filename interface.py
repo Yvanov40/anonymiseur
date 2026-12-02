@@ -116,6 +116,7 @@ class Application:
         for sequence in ("<Control-c>", "<Control-C>") + (("<Command-c>", "<Command-C>") if MAC else ()):
             self.racine.bind_all(sequence, self.raccourci_copier)
 
+        self.racine.report_callback_exception = lambda typ, exc, tb: self.signaler_erreur("Erreur", exc)
         self.construire()
         if not GLISSER_OK:
             self.ecrire("Glisser-déposer indisponible. Vous pouvez quand même cliquer dans la zone "
@@ -555,6 +556,8 @@ class Application:
     # ------------------------------------------------------------ fichiers
 
     def choisir(self):
+        if self.mode.get() == "relire" and self.afficher_lecteur():
+            return
         fichiers = filedialog.askopenfilenames(title="Choisir les documents à anonymiser", filetypes=TYPES_FICHIERS)
         if fichiers:
             self.ajouter(fichiers)
@@ -711,7 +714,7 @@ class Application:
                         self.file.put(("relecture", session))
                         self.file.put(("etat", "Relecture ouverte : corrigez puis « Exporter les PDF caviardés »."))
                 except Exception as e:
-                    self.file.put(("journal", f"✗ Relecture impossible : {e}"))
+                    self.file.put(("erreur", ("Relecture impossible", e)))
                 self.file.put(("fin", None))
                 continue
             if genre == "exporter_relecture":
@@ -723,7 +726,7 @@ class Application:
                         self.file.put(("resultat", produit))
                     self.file.put(("export_relecture", produits))
                 except Exception as e:
-                    self.file.put(("journal", f"✗ Export impossible : {e}"))
+                    self.file.put(("erreur", ("Export impossible", e)))
                     self.file.put(("export_relecture", []))
                 self.file.put(("fin", None))
                 continue
@@ -772,50 +775,106 @@ class Application:
                                           "Supprimer le dossier « Anonymisés » efface tout."))
             self.file.put(("fin", None))
 
+    def signaler_erreur(self, contexte, exc=None):
+        """Toute erreur est affichée dans le Suivi et gardée dans erreurs.txt (pour le diagnostic)."""
+        import traceback
+        detail = traceback.format_exc() if exc is None else "".join(
+            traceback.format_exception(type(exc), exc, exc.__traceback__))
+        try:
+            import datetime
+            f = theme.dossier_reglages() / "erreurs.txt"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with open(f, "a", encoding="utf-8") as sortie:
+                sortie.write(f"\n--- {datetime.datetime.now():%d/%m/%Y %H:%M} {self.numero} : {contexte}\n{detail}")
+            ou = f" (détail dans {f})"
+        except Exception:
+            ou = ""
+        derniere = detail.strip().splitlines()[-1] if detail.strip() else str(exc)
+        self.ecrire(f"✗ {contexte} : {derniere}{ou}")
+
+    def ouvrir_lecteur(self, session):
+        import lecteur
+        try:
+            self.lecteur = lecteur.Lecteur(self, session)
+        except Exception as e:
+            self.lecteur = None
+            self.signaler_erreur("La fenêtre de relecture n’a pas pu s’ouvrir", e)
+            return
+        self.afficher_lecteur()
+        self.ecrire(f"✓ Relecture ouverte dans la fenêtre « Relecture des PDF » ({len(session.analyses)} document(s)). "
+                    "Si vous ne la voyez pas, cliquez dans la zone de dépôt ou sur l’icône dans la barre des tâches.")
+
+    def afficher_lecteur(self):
+        """Fenêtre de relecture devant toutes les autres (elle s'ouvre souvent après plusieurs minutes d'OCR)."""
+        l = self.lecteur
+        if l is None or not l.winfo_exists():
+            return False
+        l.deiconify()
+        l.lift()
+        l.attributes("-topmost", True)
+        l.after(800, lambda: l.winfo_exists() and l.attributes("-topmost", False))
+        l.focus_force()
+        return True
+
     def lire_messages(self):
         try:
-            while True:
+            self._lire_messages()
+        finally:
+            self.racine.after(100, self.lire_messages)  # la lecture des messages ne s'arrête jamais
+
+    def _lire_messages(self):
+        while True:
+            try:
                 genre, valeur = self.file.get_nowait()
-                if genre == "journal":
-                    self.ecrire(valeur)
-                elif genre == "etat":
-                    self.afficher_etat(valeur)
-                elif genre == "dossier":
-                    self.dernier_dossier = valeur
-                    self.bouton.activer(True)
-                elif genre == "resultat":
-                    self.resultats.append(valeur)
-                    self.bouton_copier.activer(True)
-                elif genre == "nouveau_lot":
-                    self.resultats = []
-                elif genre == "debut":
-                    self.en_cours = True
-                    self.barre.pack(side="bottom", fill="x", padx=px(14), pady=(px(6), px(2)), before=self.bas)
-                    self.barre.start(12)
-                elif genre == "fin" and self.travaux.empty():
-                    self.en_cours = False
-                    self.barre.stop()
-                    self.barre.pack_forget()
-                    self.afficher_etat(f"Terminé. {CTRL}C pour copier les fichiers produits.")
-                elif genre == "relecture":
-                    import lecteur
-                    self.lecteur = lecteur.Lecteur(self, valeur)
-                elif genre == "export_relecture":
-                    if self.lecteur is not None and self.lecteur.winfo_exists():
-                        self.lecteur.export_termine(valeur)
-                elif genre == "maj_trouvee":
-                    self.maj_info, self.maj_masquee = valeur, False
-                    self.afficher_banniere_maj()
-                elif genre == "maj_progression":
-                    self.maj_progression = valeur
-                    self.afficher_banniere_maj()
-                elif genre == "maj_installer":
-                    self.installer_maj(valeur)
-        except queue.Empty:
-            pass
-        except tk.TclError:
-            pass
-        self.racine.after(100, self.lire_messages)
+            except queue.Empty:
+                return
+            try:
+                self._traiter_message(genre, valeur)
+            except tk.TclError:
+                pass
+            except Exception as e:
+                self.signaler_erreur(f"Erreur d’affichage ({genre})", e)
+
+    def _traiter_message(self, genre, valeur):
+        if genre == "journal":
+            self.ecrire(valeur)
+        elif genre == "etat":
+            self.afficher_etat(valeur)
+        elif genre == "dossier":
+            self.dernier_dossier = valeur
+            self.bouton.activer(True)
+        elif genre == "resultat":
+            self.resultats.append(valeur)
+            self.bouton_copier.activer(True)
+        elif genre == "nouveau_lot":
+            self.resultats = []
+        elif genre == "debut":
+            self.en_cours = True
+            self.barre.pack(side="bottom", fill="x", padx=px(14), pady=(px(6), px(2)), before=self.bas)
+            self.barre.start(12)
+        elif genre == "fin" and self.travaux.empty():
+            self.en_cours = False
+            self.barre.stop()
+            self.barre.pack_forget()
+            if self.mode.get() == "relire" and self.lecteur is not None and self.lecteur.winfo_exists():
+                self.afficher_etat("Relecture ouverte dans sa fenêtre : corrigez puis « Exporter les PDF caviardés ».")
+            else:
+                self.afficher_etat(f"Terminé. {CTRL}C pour copier les fichiers produits.")
+        elif genre == "erreur":
+            self.signaler_erreur(*valeur)
+        elif genre == "relecture":
+            self.ouvrir_lecteur(valeur)
+        elif genre == "export_relecture":
+            if self.lecteur is not None and self.lecteur.winfo_exists():
+                self.lecteur.export_termine(valeur)
+        elif genre == "maj_trouvee":
+            self.maj_info, self.maj_masquee = valeur, False
+            self.afficher_banniere_maj()
+        elif genre == "maj_progression":
+            self.maj_progression = valeur
+            self.afficher_banniere_maj()
+        elif genre == "maj_installer":
+            self.installer_maj(valeur)
 
     # ------------------------------------------------------------ onglets
 

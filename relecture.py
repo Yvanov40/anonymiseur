@@ -61,11 +61,26 @@ class Session:
         anon.charger_table(donnees["table"], donnees.get("alias"), donnees.get("onglets"))
         anon.originaux = {k: v["valeur"] for k, v in donnees["etiquettes"].items()}
         lisibles = []
-        for i, chemin in enumerate(self.chemins):
-            if progression:
-                progression(f"Lecture {i + 1}/{len(self.chemins)} : {chemin.name}")
+        # nombre total de pages, pour afficher l'avancement (l'OCR des scans peut prendre plusieurs minutes)
+        pages = []
+        for chemin in self.chemins:
             try:
-                analyse = A.analyser_pdf(chemin, anon)
+                import pymupdf
+                with pymupdf.open(chemin) as d:
+                    pages.append(len(d))
+            except Exception:  # noqa: BLE001
+                pages.append(1)
+        total = max(1, sum(pages))
+        for i, chemin in enumerate(self.chemins):
+            deja = sum(pages[:i])
+
+            def suivi(page, n, ocr, i=i, chemin=chemin, deja=deja):
+                if progression:
+                    pourcent = (deja + page) * 100 // total
+                    progression(f"{pourcent} % — document {i + 1}/{len(self.chemins)} ({chemin.name}), "
+                                f"page {page + 1}/{n}" + (" : lecture du scan (OCR)" if ocr else ""))
+            try:
+                analyse = A.analyser_pdf(chemin, anon, progression=suivi)
             except Exception:  # noqa: BLE001 — PDF abîmé : lecture de secours, page par page en images
                 try:
                     analyse = A.analyser_pdf(chemin, anon, secours=True)
@@ -78,7 +93,7 @@ class Session:
         # 2e passage, une fois TOUS les documents lus : un nom vu dans le 3e document est masqué dans le 1er
         for i, analyse in enumerate(self.analyses):
             if progression:
-                progression(f"Repérage {i + 1}/{len(self.analyses)} : {analyse.chemin.name}")
+                progression(f"100 % — repérage des données dans {analyse.chemin.name}")
             for page, bandes in A.bandes_pdf(analyse, anon).items():
                 for x0, y0, x1, y1, etiquette, valeur in bandes:
                     self.bandes.append(Bande(i, page, x0, y0, x1, y1, etiquette, valeur))
