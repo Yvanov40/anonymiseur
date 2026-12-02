@@ -14,6 +14,21 @@ aucun fichier n'est envoyé sur Internet.
 L'Anonymiseur apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous l'avez choisi).
 
 
+## Relire des PDF en direct
+
+Mode **Relire des PDF** : déposez un ou plusieurs PDF, ils s'ouvrent ensemble dans un lecteur avec le
+caviardage proposé et, à droite, la **table de correspondance** commune (même personne = même code dans
+tous les PDF). On corrige à la souris avant d'exporter :
+
+- clic sur une bande : la retirer ici, ou retirer cette donnée partout ;
+- glisser sur du texte : le masquer **partout** (tous les documents, même code) ou seulement ici ;
+- glisser sur une zone sans texte : masquer la zone (logo, signature, tampon, photo) ;
+- table : interrupteur pour masquer / laisser visible partout, clic sur une ligne pour voir où elle est ;
+- « Voir le texte sous les bandes » pour vérifier ce qui est masqué.
+
+« Exporter les PDF caviardés » produit les PDF (vrai caviardage, comme d'habitude) dans « Anonymisés » et
+complète la clé de pseudonymes. On peut continuer à corriger et exporter de nouveau.
+
 ## Personnaliser et mettre à jour
 
 Bouton **⚙ Personnaliser** (en haut à droite) : mode clair, sombre ou comme le système ; 8 couleurs ou une
@@ -63,6 +78,8 @@ Les branches `claude/**` sont fabriquées et testées de la même façon, sans p
 | `anonymiser.py` | Moteur (détection, caviardage, clé de pseudonymes, remise en clair) |
 | `theme.py` | Apparence personnalisable : palette, cartes arrondies avec ombre, boutons, interrupteurs |
 | `maj.py` | Mises à jour intégrées (vérification, téléchargement vérifié, installation) |
+| `relecture.py` | Relecture de plusieurs PDF : bandes, table commune, ajouts à la main, export |
+| `lecteur.py` | Fenêtre de relecture (pages, bandes en direct, table de correspondance) |
 | `metadonnees.py` | Nettoyage des métadonnées et zones cachées des fichiers Office, balayage final |
 | `interface.py` | Fenêtre avec glisser-déposer |
 | `lancer.py` | Point d'entrée de l'application installée |

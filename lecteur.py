@@ -1,0 +1,544 @@
+"""Lecteur de relecture : les PDF s'affichent avec les bandes de caviardage en direct, la table de
+correspondance est à droite, et l'on corrige à la souris avant d'exporter.
+
+  - clic sur une bande : la retirer ici, ou retirer cette donnée partout ;
+  - glisser sur du texte : le masquer partout (même code dans tous les documents) ou seulement ici ;
+  - glisser sur une zone sans texte : masquer la zone (logo, signature, tampon, photo…) ;
+  - table : interrupteur = masquer / laisser visible partout ; clic sur une ligne = aller à ses occurrences.
+"""
+import sys
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+import anonymiser as A
+import relecture as R
+import theme
+from echelle import px
+from theme import Bouton, Carte, Interrupteur
+
+MAC = sys.platform == "darwin"
+
+
+def hexa(rvb):
+    return "#%02x%02x%02x" % tuple(rvb)
+
+
+class Lecteur(tk.Toplevel):
+    def __init__(self, app, session):
+        super().__init__(app.racine)
+        self.app, self.session, self.th = app, session, app.th
+        th = self.th
+        self.title("Relecture des PDF — Anonymiseur")
+        self.configure(bg=th.fond)
+        try:
+            import interface
+            interface.barre_titre(self, th.sombre)
+        except Exception:  # noqa: BLE001
+            pass
+        largeur = min(px(1500), self.winfo_screenwidth() - px(40))
+        hauteur = min(px(950), self.winfo_screenheight() - px(80))
+        self.geometry(f"{largeur}x{hauteur}+{px(20)}+{px(20)}")
+        self.minsize(px(980), px(600))
+        self.protocol("WM_DELETE_WINDOW", self.fermer)
+
+        import pymupdf
+        self.pymupdf = pymupdf
+        # documents ouverts en lecture seule pour l'affichage (l'export rouvre ses propres copies)
+        self.affichage = [pymupdf.open(a.chemin) for a in session.analyses]
+        self.doc = 0
+        self.zoom = 1.0
+        self.voir_dessous = tk.BooleanVar(value=False)
+        self.images = {}        # (doc, page, échelle) -> PhotoImage
+        self.positions = []     # [(y haut, y bas, x gauche, échelle)] des pages du document affiché
+        self.depart = None      # début d'un glissement (sélection)
+        self.filtre = tk.StringVar()
+        self.filtre.trace_add("write", lambda *a: self.remplir_table())
+        self.parcours = {}      # étiquette -> rang de la prochaine occurrence à montrer
+
+        self.construire()
+        self.after(50, self.mise_en_page)
+
+    # ------------------------------------------------------------ construction
+
+    def construire(self):
+        th = self.th
+        # Bandeau
+        haut = tk.Frame(self, bg=th.fond)
+        haut.pack(fill="x", padx=px(16), pady=(px(12), px(4)))
+        tk.Label(haut, text="Relecture des PDF", bg=th.fond, fg=th.texte, font=th.f(16, "bold")).pack(side="left")
+        tk.Label(haut, text="   Glissez sur un texte pour le masquer · Cliquez sur une bande pour la retirer · "
+                            "Glissez sur une zone vide pour masquer un logo ou une signature",
+                 bg=th.fond, fg=th.discret, font=th.f(9)).pack(side="left", pady=(px(4), 0))
+
+        bas = tk.Frame(self, bg=th.fond)
+        bas.pack(fill="x", side="bottom", padx=px(16), pady=(px(4), px(12)))
+        self.etat = tk.Label(bas, text="", bg=th.fond, fg=th.discret, font=th.f(9), anchor="w")
+        self.etat.pack(side="left", fill="x", expand=True)
+        Bouton(bas, th, "Exporter les PDF caviardés", self.exporter, "plein", icone="✔").pack(side="right")
+        Bouton(bas, th, "Fermer", self.fermer, "fantome").pack(side="right", padx=(0, px(8)))
+
+        corps = tk.Frame(self, bg=th.fond)
+        corps.pack(fill="both", expand=True, padx=px(8))
+
+        # Colonne gauche : documents
+        gauche = Carte(corps, th, marge=4)
+        gauche.pack(side="left", fill="y")
+        tk.Label(gauche.interieur, text="Documents", bg=th.carte, fg=th.texte, font=th.f(10, "bold"),
+                 anchor="w").pack(fill="x", pady=(0, px(6)))
+        self.liste_docs = tk.Frame(gauche.interieur, bg=th.carte, width=px(190))
+        self.liste_docs.pack(fill="y", expand=True)
+
+        # Colonne droite : table de correspondance
+        droite = Carte(corps, th, marge=6)
+        droite.pack(side="right", fill="y")
+        droite.interieur.configure(width=px(360))
+        tete = tk.Frame(droite.interieur, bg=th.carte)
+        tete.pack(fill="x")
+        tk.Label(tete, text="Table de correspondance", bg=th.carte, fg=th.texte, font=th.f(11, "bold"),
+                 anchor="w").pack(fill="x")
+        self.resume = tk.Label(tete, text="", bg=th.carte, fg=th.discret, font=th.f(9), anchor="w", justify="left")
+        self.resume.pack(fill="x")
+        recherche = tk.Entry(tete, textvariable=self.filtre, bg=th.carte_haute, fg=th.texte, relief="flat",
+                             insertbackground=th.texte, font=th.f(10), highlightthickness=1,
+                             highlightbackground=th.bordure, highlightcolor=th.accent)
+        recherche.pack(fill="x", pady=(px(8), px(6)), ipady=px(4))
+        self._indication(recherche, "Rechercher un nom, un code…")
+        cadre = tk.Frame(droite.interieur, bg=th.carte)
+        cadre.pack(fill="both", expand=True)
+        self.toile_table = tk.Canvas(cadre, bg=th.carte, highlightthickness=0, width=px(340))
+        defil = ttk.Scrollbar(cadre, command=self.toile_table.yview)
+        self.toile_table.configure(yscrollcommand=defil.set)
+        defil.pack(side="right", fill="y")
+        self.toile_table.pack(side="left", fill="both", expand=True)
+        self.table = tk.Frame(self.toile_table, bg=th.carte)
+        fen = self.toile_table.create_window(0, 0, window=self.table, anchor="nw")
+        self.table.bind("<Configure>", lambda e: self.toile_table.configure(scrollregion=self.toile_table.bbox("all")))
+        self.toile_table.bind("<Configure>", lambda e: self.toile_table.itemconfigure(fen, width=e.width))
+
+        # Centre : pages
+        centre = Carte(corps, th, marge=2)
+        centre.pack(side="left", fill="both", expand=True)
+        outils = tk.Frame(centre.interieur, bg=th.carte)
+        outils.pack(fill="x", pady=(0, px(6)))
+        self.titre_doc = tk.Label(outils, text="", bg=th.carte, fg=th.texte, font=th.f(11, "bold"), anchor="w")
+        self.titre_doc.pack(side="left")
+        Bouton(outils, th, "+", lambda: self.zoomer(1.2), "neutre", petit=True).pack(side="right")
+        self.lib_zoom = tk.Label(outils, text="100 %", bg=th.carte, fg=th.discret, font=th.f(9), width=6)
+        self.lib_zoom.pack(side="right")
+        Bouton(outils, th, "−", lambda: self.zoomer(1 / 1.2), "neutre", petit=True).pack(side="right")
+        Interrupteur(outils, th, "Voir le texte sous les bandes", self.voir_dessous,
+                     commande=self.redessiner_bandes).pack(side="right", padx=(0, px(16)))
+        cadre = tk.Frame(centre.interieur, bg=th.carte)
+        cadre.pack(fill="both", expand=True)
+        self.toile = tk.Canvas(cadre, bg=theme.melange(th.fond, th.texte, 0.06), highlightthickness=0,
+                               cursor="crosshair")
+        defil = ttk.Scrollbar(cadre, command=self._defiler)
+        self.toile.configure(yscrollcommand=defil.set)
+        defil.pack(side="right", fill="y")
+        self.toile.pack(side="left", fill="both", expand=True)
+        self.toile.bind("<Configure>", lambda e: self.after_idle(self.mise_en_page))
+        self.toile.bind("<ButtonPress-1>", self.appui)
+        self.toile.bind("<B1-Motion>", self.glisse)
+        self.toile.bind("<ButtonRelease-1>", self.relache)
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.toile.bind(seq, self.molette)
+            self.toile_table.bind(seq, lambda e: self._molette_table(e))
+            self.table.bind(seq, lambda e: self._molette_table(e))
+        self.remplir_docs()
+        self.remplir_table()
+
+    def _indication(self, champ, texte):
+        th = self.th
+
+        def entrer(e=None):
+            if champ.get() == texte:
+                champ.delete(0, "end")
+                champ.configure(fg=th.texte)
+
+        def sortir(e=None):
+            if not champ.get():
+                champ.insert(0, texte)
+                champ.configure(fg=th.discret)
+        champ.bind("<FocusIn>", entrer)
+        champ.bind("<FocusOut>", sortir)
+        sortir()
+        self._texte_indication = texte
+
+    # ------------------------------------------------------------ documents
+
+    def remplir_docs(self):
+        th = self.th
+        for w in self.liste_docs.winfo_children():
+            w.destroy()
+        for i, analyse in enumerate(self.session.analyses):
+            n = sum(1 for b in self.session.bandes if b.doc == i and b.actif)
+            actif = i == self.doc
+            b = Bouton(self.liste_docs, th, self._court(analyse.chemin.name, 22), lambda i=i: self.ouvrir(i),
+                       "doux" if actif else "fantome", petit=True, largeur=180)
+            b.pack(fill="x", pady=px(2))
+            tk.Label(self.liste_docs, text=f"{len(self.affichage[i])} p. · {n} bande(s)", bg=th.carte,
+                     fg=th.discret, font=th.f(8), anchor="w").pack(fill="x", padx=px(14), pady=(0, px(4)))
+
+    @staticmethod
+    def _court(texte, n):
+        return texte if len(texte) <= n else texte[:n - 1] + "…"
+
+    def ouvrir(self, i, page=None, y=None):
+        if i != self.doc:
+            self.doc = i
+            self.images.clear()
+            self.remplir_docs()
+            self.mise_en_page()
+        if page is not None:
+            self.montrer(page, y)
+
+    # ------------------------------------------------------------ pages
+
+    def mise_en_page(self):
+        """Place les pages du document affiché les unes sous les autres, à l'échelle du zoom."""
+        c = self.toile
+        l = max(200, c.winfo_width())
+        doc = self.affichage[self.doc]
+        largeur_max = max(p.rect.width for p in doc) if len(doc) else 595
+        echelle = (l - px(40)) / largeur_max * self.zoom
+        self.positions, y = [], px(16)
+        for p in doc:
+            h = p.rect.height * echelle
+            x = max(px(20), (l - p.rect.width * echelle) / 2)
+            self.positions.append((y, y + h, x, echelle))
+            y += h + px(18)
+        self.hauteur_totale = y
+        c.configure(scrollregion=(0, 0, max(l, largeur_max * echelle + px(40)), y))
+        self.titre_doc.configure(text=self._court(self.session.analyses[self.doc].chemin.name, 60))
+        self.lib_zoom.configure(text=f"{round(self.zoom * 100)} %")
+        self.dessiner()
+
+    def _defiler(self, *args):
+        self.toile.yview(*args)
+        self.dessiner()
+
+    def molette(self, e):
+        pas = -1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1
+        self.toile.yview_scroll(pas * 3, "units")
+        self.dessiner()
+
+    def _molette_table(self, e):
+        pas = -1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1
+        self.toile_table.yview_scroll(pas * 2, "units")
+
+    def zoomer(self, facteur):
+        self.zoom = min(4.0, max(0.4, self.zoom * facteur))
+        haut = self.toile.yview()[0]
+        self.images.clear()
+        self.mise_en_page()
+        self.toile.yview_moveto(haut)
+        self.dessiner()
+
+    def pages_visibles(self):
+        c = self.toile
+        haut = c.canvasy(0)
+        bas = haut + c.winfo_height()
+        return [i for i, (y0, y1, _, _) in enumerate(self.positions) if y1 >= haut - 400 and y0 <= bas + 400]
+
+    def dessiner(self):
+        """Dessine les pages visibles (rendu à la demande) et leurs bandes."""
+        c = self.toile
+        c.delete("all")
+        doc = self.affichage[self.doc]
+        visibles = self.pages_visibles()
+        for i in visibles:
+            y0, y1, x0, echelle = self.positions[i]
+            cle = (self.doc, i, round(echelle, 3))
+            if cle not in self.images:
+                pix = doc[i].get_pixmap(matrix=self.pymupdf.Matrix(echelle, echelle), alpha=False)
+                from PIL import Image
+                image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                self.images[cle] = theme.photo(image)
+                if len(self.images) > 24:
+                    for k in [k for k in self.images if k[1] not in visibles][:8]:
+                        self.images.pop(k, None)
+            c.create_rectangle(x0 + 3, y0 + 4, x0 + doc[i].rect.width * echelle + 3, y1 + 4,
+                               fill=theme.melange(self.th.fond, "#000000", 0.18), outline="")
+            c.create_image(x0, y0, image=self.images[cle], anchor="nw")
+            c.create_text(x0 + doc[i].rect.width * echelle - 4, y1 + 2, anchor="ne",
+                          text=f"page {i + 1}/{len(doc)}", fill=self.th.discret, font=self.th.f(8))
+        self.redessiner_bandes(visibles)
+        n = sum(1 for b in self.session.bandes if b.actif)
+        self.etat.configure(text=f"{n} bande(s) dans {len(self.session.analyses)} document(s)"
+                                 + (" · modifications non exportées" if self.session.modifie else ""))
+
+    def redessiner_bandes(self, visibles=None):
+        c = self.toile
+        c.delete("bande")
+        visibles = self.pages_visibles() if visibles is None else visibles
+        dessous = self.voir_dessous.get()
+        for k, b in enumerate(self.session.bandes):
+            if b.doc != self.doc or b.page not in visibles:
+                continue
+            y0p, _, x0p, e = self.positions[b.page]
+            x0, y0, x1, y1 = x0p + b.x0 * e, y0p + b.y0 * e, x0p + b.x1 * e, y0p + b.y1 * e
+            couleur = hexa(A.couleur_de(b.etiquette, self.session.anon))
+            tags = ("bande", f"b{k}")
+            if not b.actif:  # donnée laissée visible : simple contour pointillé
+                c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline=self.th.discret, dash=(3, 3),
+                                   width=1, tags=tags)
+            elif dessous:
+                c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline=couleur, width=2, tags=tags)
+                c.create_text(x1 + 3, y0, anchor="nw", text=A.code_de(b.etiquette), fill=couleur,
+                              font=self.th.f(8, "bold"), tags=tags)
+            else:
+                c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, fill=couleur, outline=couleur, tags=tags)
+                if (x1 - x0) > 14 and (y1 - y0) > 7:
+                    clair = hexa(A.texte_clair(A.couleur_de(b.etiquette, self.session.anon)))
+                    c.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=A.code_de(b.etiquette), fill=clair,
+                                  font=(self.th.police, max(6, min(10, int((y1 - y0) * 0.6))), "bold"), tags=tags)
+
+    def montrer(self, page, y=None, bande=None):
+        """Fait défiler jusqu'à la page (et à la hauteur) voulue, et fait clignoter la bande."""
+        if page >= len(self.positions):
+            return
+        y0, _, x0p, e = self.positions[page]
+        cible = y0 + (y * e if y is not None else 0) - self.toile.winfo_height() / 3
+        self.toile.yview_moveto(max(0, cible) / max(1, self.hauteur_totale))
+        self.dessiner()
+        if bande is not None:
+            x0, yy0, x1, yy1 = x0p + bande.x0 * e, y0 + bande.y0 * e, x0p + bande.x1 * e, y0 + bande.y1 * e
+            for i, couleur in enumerate((self.th.accent, self.th.second) * 3):
+                self.after(i * 180, lambda c=couleur: self._cadre(x0, yy0, x1, yy1, c))
+            self.after(6 * 180, lambda: self.toile.delete("repere"))
+
+    def _cadre(self, x0, y0, x1, y1, couleur):
+        self.toile.delete("repere")
+        self.toile.create_rectangle(x0 - 5, y0 - 5, x1 + 5, y1 + 5, outline=couleur, width=3, tags="repere")
+
+    # ------------------------------------------------------------ souris
+
+    def point_page(self, x, y):
+        """Coordonnées toile -> (page, x, y en points), ou None hors des pages."""
+        for i, (y0, y1, x0, e) in enumerate(self.positions):
+            if y0 <= y <= y1:
+                return i, (x - x0) / e, (y - y0) / e
+        return None
+
+    def bande_sous(self, x, y):
+        for item in reversed(self.toile.find_overlapping(x, y, x, y)):
+            for t in self.toile.gettags(item):
+                if t.startswith("b") and t[1:].isdigit():
+                    return self.session.bandes[int(t[1:])]
+        return None
+
+    def appui(self, e):
+        x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
+        self.depart = (x, y)
+        self.toile.delete("selection")
+
+    def glisse(self, e):
+        if not self.depart:
+            return
+        x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
+        self.toile.delete("selection")
+        self.toile.create_rectangle(*self.depart, x, y, outline=self.th.accent, dash=(5, 3), width=2,
+                                    fill="", tags="selection")
+
+    def relache(self, e):
+        if not self.depart:
+            return
+        x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
+        x0, y0 = self.depart
+        self.depart = None
+        if abs(x - x0) < 4 and abs(y - y0) < 4:  # simple clic
+            self.toile.delete("selection")
+            bande = self.bande_sous(x, y)
+            if bande is not None:
+                self.menu_bande(bande, e)
+            return
+        debut, fin = self.point_page(x0, min(y0, y) + 1), self.point_page(x, max(y0, y) - 1)
+        if debut is None or fin is None or debut[0] != fin[0]:
+            self.toile.delete("selection")
+            self.etat.configure(text="Sélection impossible : restez sur une seule page.")
+            return
+        page = debut[0]
+        rect = (min(debut[1], fin[1]), min(debut[2], fin[2]), max(debut[1], fin[1]), max(debut[2], fin[2]))
+        mots = self.session.mots_dans(self.doc, page, *rect)
+        self.menu_selection(page, rect, mots, e)
+
+    def menu_bande(self, bande, e):
+        th = self.th
+        m = tk.Menu(self, tearoff=0, bg=th.carte, fg=th.texte, activebackground=th.accent_doux,
+                    activeforeground=th.texte, font=th.f(10))
+        nom = bande.valeur or ("zone dessinée" if bande.source == "zone" else "image")
+        n = len(self.session.occurrences(bande.etiquette))
+        m.add_command(label=f"{A.code_de(bande.etiquette)} — « {self._court(nom, 40)} »", state="disabled")
+        m.add_separator()
+        if bande.actif:
+            m.add_command(label="Laisser visible ici seulement", command=lambda: self.changer_bande(bande, False))
+            if n > 1:
+                m.add_command(label=f"Laisser visible partout ({n} endroits)",
+                              command=lambda: self.changer_donnee(bande.etiquette, False))
+        else:
+            m.add_command(label="Masquer à nouveau ici", command=lambda: self.changer_bande(bande, True))
+            if n > 1:
+                m.add_command(label=f"Masquer à nouveau partout ({n} endroits)",
+                              command=lambda: self.changer_donnee(bande.etiquette, True))
+        if bande.source == "zone":
+            m.add_command(label="Supprimer cette zone", command=lambda: self.supprimer_zone(bande))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def menu_selection(self, page, rect, mots, e):
+        th = self.th
+        m = tk.Menu(self, tearoff=0, bg=th.carte, fg=th.texte, activebackground=th.accent_doux,
+                    activeforeground=th.texte, font=th.f(10))
+        if mots:
+            texte = self.session.texte_des(mots)
+            m.add_command(label=f"« {self._court(texte, 50)} »", state="disabled")
+            m.add_separator()
+            for type_, libelle in R.TYPES_MANUELS:
+                m.add_command(label=f"Masquer partout (tous les documents) : {libelle}",
+                              command=lambda t=type_: self.masquer_partout(texte, t))
+            m.add_separator()
+            m.add_command(label="Masquer seulement ici", command=lambda: self.masquer_ici(page, mots))
+        m.add_command(label="Masquer cette zone telle quelle (logo, signature, tampon…)",
+                      command=lambda: self.masquer_zone(page, rect))
+        m.add_separator()
+        m.add_command(label="Annuler", command=lambda: self.toile.delete("selection"))
+        m.bind("<Unmap>", lambda ev: self.after(200, lambda: self.toile.delete("selection")))
+        m.tk_popup(e.x_root, e.y_root)
+
+    # ------------------------------------------------------------ actions
+
+    def apres_changement(self):
+        self.remplir_docs()
+        self.remplir_table()
+        self.dessiner()
+
+    def changer_bande(self, bande, actif):
+        self.session.basculer_bande(bande, actif)
+        self.apres_changement()
+
+    def changer_donnee(self, etiquette, actif):
+        self.session.basculer(etiquette, actif)
+        self.apres_changement()
+
+    def supprimer_zone(self, bande):
+        self.session.supprimer_zone(bande)
+        self.apres_changement()
+
+    def masquer_partout(self, texte, type_):
+        n = self.session.masquer_partout(texte, type_)
+        self.apres_changement()
+        self.etat.configure(text=f"« {self._court(texte, 40)} » masqué à {n} endroit(s), dans tous les documents.")
+
+    def masquer_ici(self, page, mots):
+        self.session.masquer_ici(self.doc, page, mots)
+        self.apres_changement()
+
+    def masquer_zone(self, page, rect):
+        self.session.masquer_zone(self.doc, page, *rect)
+        self.apres_changement()
+
+    # ------------------------------------------------------------ table de correspondance
+
+    def remplir_table(self):
+        if not hasattr(self, "table"):  # appelé par le texte d'aide de la recherche, avant la construction
+            return
+        th = self.th
+        for w in self.table.winfo_children():
+            w.destroy()
+        filtre = self.filtre.get().strip().lower()
+        if filtre == getattr(self, "_texte_indication", "").lower():
+            filtre = ""
+        lignes = self.session.table()
+        actives = sum(1 for l in lignes if l["actives"])
+        self.resume.configure(text=f"{actives} donnée(s) masquée(s) sur {len(lignes)} · "
+                                   f"{len(self.session.analyses)} document(s)\nInterrupteur : masquer ou laisser "
+                                   "visible partout · Clic : voir où")
+        self._images_table = []
+        type_courant = None
+        for ligne in lignes:
+            texte = " / ".join(ligne["valeurs"]) or ("zone dessinée" if ligne["type"] == "ZONE" else "image")
+            if filtre and filtre not in texte.lower() and filtre not in ligne["code"].lower():
+                continue
+            if ligne["type"] != type_courant:
+                type_courant = ligne["type"]
+                tk.Label(self.table, text=A.NOMS_TYPES.get(type_courant, type_courant.lower()).capitalize(),
+                         bg=th.carte, fg=th.discret, font=th.f(8, "bold"), anchor="w").pack(
+                    fill="x", pady=(px(10), px(2)))
+            self.ligne_table(ligne, texte)
+
+    def ligne_table(self, ligne, texte):
+        th = self.th
+        visible = ligne["actives"] == 0
+        fond = th.carte if not visible else th.info_doux
+        cadre = tk.Frame(self.table, bg=fond, cursor="hand2")
+        cadre.pack(fill="x", pady=px(1))
+        couleur = hexa(A.couleur_de(ligne["etiquette"], self.session.anon))
+        pastille = theme.photo(theme.image_pilule(px(38), px(20), couleur if not visible else th.neutre_survol,
+                                                  fond, px(6)))
+        self._images_table.append(pastille)
+        code = tk.Label(cadre, image=pastille, text=ligne["code"], compound="center", bd=0, bg=fond,
+                        fg=hexa(A.texte_clair(A.couleur_de(ligne["etiquette"], self.session.anon)))
+                        if not visible else th.discret, font=th.f(8, "bold"))
+        code.pack(side="left", padx=(px(2), px(8)), pady=px(4))
+        etat = tk.BooleanVar(value=ligne["actives"] > 0)
+        bouton = tk.Label(cadre, bd=0, bg=fond, cursor="hand2")
+        img = theme.photo(theme.image_interrupteur(etat.get(), th, fond))
+        self._images_table.append(img)
+        bouton.configure(image=img)
+        bouton.pack(side="right", padx=(px(6), px(2)))
+        textes = tk.Frame(cadre, bg=fond)
+        textes.pack(side="left", fill="x", expand=True)
+        principal = tk.Label(textes, text=self._court(texte, 34), bg=fond,
+                             fg=th.texte if not visible else th.discret, font=th.f(10), anchor="w")
+        principal.pack(fill="x")
+        docs = len(ligne["docs"])
+        mixte = 0 < ligne["actives"] < ligne["n"]
+        detail = f"{ligne['n']} endroit(s)" + (f" · {docs} documents" if docs > 1 else "")
+        if visible:
+            detail += " · laissé visible"
+        elif mixte:
+            detail += f" · {ligne['n'] - ligne['actives']} laissé(s) visible(s)"
+        if ligne["source"] != "auto":
+            detail += " · ajouté à la main"
+        secondaire = tk.Label(textes, text=detail, bg=fond, fg=th.discret, font=th.f(8), anchor="w")
+        secondaire.pack(fill="x")
+        bouton.bind("<Button-1>", lambda e, l=ligne: self.changer_donnee(l["etiquette"], not l["actives"]))
+        for w in (cadre, code, textes, principal, secondaire):
+            w.bind("<Button-1>", lambda e, l=ligne: self.aller_a(l["etiquette"]))
+        for w in (cadre, code, textes, principal, secondaire, bouton):
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                w.bind(seq, self._molette_table)
+
+    def aller_a(self, etiquette):
+        """Montre l'occurrence suivante de la donnée (dans tous les documents, l'une après l'autre)."""
+        occ = self.session.occurrences(etiquette)
+        if not occ:
+            return
+        rang = self.parcours.get(etiquette, 0) % len(occ)
+        self.parcours[etiquette] = rang + 1
+        b = occ[rang]
+        self.ouvrir(b.doc)
+        self.montrer(b.page, b.y0, bande=b)
+        self.etat.configure(text=f"{A.code_de(etiquette)} : endroit {rang + 1} sur {len(occ)} — "
+                                 f"{self.session.analyses[b.doc].chemin.name}, page {b.page + 1}")
+
+    # ------------------------------------------------------------ export, fermeture
+
+    def exporter(self):
+        self.etat.configure(text="Export en cours…")
+        self.app.travaux.put(("exporter_relecture", self.session, None))
+
+    def export_termine(self, produits):
+        if produits:
+            self.etat.configure(text=f"✓ {len(produits)} PDF caviardé(s) dans « {A.DOSSIER_RESULTATS} ». "
+                                     "Vous pouvez continuer à corriger puis exporter de nouveau.")
+
+    def fermer(self):
+        if self.session.modifie and not messagebox.askyesno(
+                "Relecture", "Des corrections n’ont pas été exportées. Fermer quand même ?", parent=self):
+            return
+        for d in self.affichage:
+            d.close()
+        self.session.fermer()
+        if getattr(self.app, "lecteur", None) is self:
+            self.app.lecteur = None
+        self.destroy()

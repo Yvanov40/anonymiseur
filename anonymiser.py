@@ -1320,7 +1320,7 @@ CODES = {"PERSONNE": "P", "ORGANISATION": "S", "LIEU": "L", "ADRESSE": "A", "CP_
          "TELEPHONE": "T", "IBAN": "B", "CARTE": "CB", "SIRET": "N", "SIREN": "NS", "NIR": "SS",
          "DATE_NAISSANCE": "DN", "LIEU_NAISSANCE": "LN", "NATIONALITE": "NA", "TVA": "TV", "REFERENCE": "R",
          "MATRICULE": "M", "PIECE_IDENTITE": "ID", "REMUNERATION": "€", "NUMERO_FISCAL": "F",
-         "TELEDECLARANT": "TD", "IMAGE": "IMG", "LOGO": "LG"}
+         "TELEDECLARANT": "TD", "IMAGE": "IMG", "LOGO": "LG", "ZONE": "Z", "AUTRE": "X"}
 NOMS_TYPES = {"PERSONNE": "personnes", "ORGANISATION": "sociétés / organisations", "LIEU": "lieux",
               "ADRESSE": "adresses", "CP_VILLE": "codes postaux et villes", "EMAIL": "e-mails",
               "TELEPHONE": "téléphones", "IBAN": "IBAN", "CARTE": "cartes bancaires", "SIRET": "SIRET",
@@ -1328,7 +1328,8 @@ NOMS_TYPES = {"PERSONNE": "personnes", "ORGANISATION": "sociétés / organisatio
               "LIEU_NAISSANCE": "lieux de naissance", "NATIONALITE": "nationalités", "TVA": "n° de TVA",
               "REFERENCE": "références", "MATRICULE": "matricules", "PIECE_IDENTITE": "pièces d'identité",
               "REMUNERATION": "rémunérations", "NUMERO_FISCAL": "n° fiscaux", "TELEDECLARANT": "n° télédéclarant",
-              "IMAGE": "images", "LOGO": "logos, signatures, tampons"}
+              "IMAGE": "images", "LOGO": "logos, signatures, tampons", "ZONE": "zones masquées à la main",
+              "AUTRE": "autres données masquées à la main"}
 PALETTE = [(31, 119, 180), (214, 39, 40), (44, 140, 44), (148, 103, 189), (140, 86, 75), (227, 119, 194),
            (0, 128, 128), (255, 127, 14), (57, 59, 121), (132, 60, 57), (99, 121, 57), (123, 65, 115),
            (188, 140, 0), (0, 90, 160), (170, 0, 90), (70, 70, 70)]
@@ -1643,71 +1644,138 @@ def caviarder_pdf(chemin, anon, sortie):
 
 
 def _caviarder_pdf(chemin, anon, sortie, secours=False):
-    """PDF caviardé : le texte sous les bandes noires est réellement supprimé."""
-    import io
+    """PDF caviardé : le texte sous les bandes est réellement supprimé."""
+    analyse = analyser_pdf(chemin, anon, secours)
+    try:
+        return ecrire_pdf_caviarde(analyse, bandes_pdf(analyse, anon), anon, sortie)
+    finally:
+        analyse.fermer()
+
+
+class AnalysePDF:
+    """Lecture d'un PDF : mots de chaque page (texte du PDF ou OCR), pages scannées, problèmes de lecture.
+    Les mots sont en coordonnées de la page (points) pour toutes les pages, scannées comprises."""
+
+    def __init__(self, chemin, pymupdf, src, secours):
+        self.chemin, self.pymupdf, self.src, self.secours = Path(chemin), pymupdf, src, secours
+        self.scans, self.mots = set(), {}
+        self.non_lues, self.par_couche, self.images_lues = [], [], 0
+
+    def fermer(self):
+        try:
+            self.src.close()
+        except Exception:
+            pass
+
+
+def analyser_pdf(chemin, anon, secours=False):
+    """1er passage : lecture de toutes les pages et repérage des noms, pour qu'un nom vu page 10 soit aussi
+    masqué page 2 (et, dans la relecture, dans les autres documents). L'OCR n'est fait qu'une fois."""
     pymupdf, src = ouvrir_pdf(chemin, reparer=secours)
-    out = pymupdf.open()
-    total, secrets, non_lues, par_couche, en_image = 0, [], [], [], []
-    scans = [p.number for p in src] if secours else [p.number for p in src if page_scannee(p)]
-    ocr = (bool(scans) or anon.lire_images) and tesseract_dispo()
-    if scans and ocr:
-        print(f"  … OCR de {len(scans)} page(s) scannée(s), patience (quelques secondes par page)")
-    images_lues = 0
-    # 1er passage : lecture de toutes les pages et repérage des noms, pour qu'un nom vu
-    # page 10 soit aussi masqué page 2. (L'OCR n'est fait qu'une fois, le résultat est gardé.)
-    lus = {}
+    a = AnalysePDF(chemin, pymupdf, src, secours)
+    a.scans = {p.number for p in src} if secours else {p.number for p in src if page_scannee(p)}
+    ocr = (bool(a.scans) or anon.lire_images) and tesseract_dispo()
+    if a.scans and ocr:
+        print(f"  … OCR de {len(a.scans)} page(s) scannée(s), patience (quelques secondes par page)")
     for page in src:
         anon.page = page.number + 1
-        if page.number in scans:
+        if page.number in a.scans:
             image = rendu_sur(page)
             if image is None:
-                lus[page.number] = []
-                non_lues.append(page.number + 1)
+                mots = []
+                a.non_lues.append(page.number + 1)
             elif ocr:
-                lus[page.number] = mots_ocr(image)
+                mots = mots_ocr(image)
             else:
-                lus[page.number] = mots_couche_texte_sur(page, image)  # repli sans Tesseract
-                lisible = (bool(lus[page.number]) if secours and grande_image_sur(page) is None
+                mots = mots_couche_texte_sur(page, image)  # repli sans Tesseract
+                lisible = (bool(mots) if secours and grande_image_sur(page) is None
                            else couche_texte_utilisable_sur(page))
-                (par_couche if lisible else non_lues).append(page.number + 1)
+                (a.par_couche if lisible else a.non_lues).append(page.number + 1)
+            k = page.rect.width / image.width if image is not None else 72 / 300  # pixels -> points
+            mots = [(x0 * k, y0 * k, x1 * k, y1 * k, m, ligne) for x0, y0, x1, y1, m, ligne in mots]
         else:
-            lus[page.number] = mots_pdf(page)
+            mots = mots_pdf(page)
             if ocr and anon.lire_images:  # texte contenu dans les images de la page (tampons, captures…)
                 en_plus, n_img = mots_images(page)
-                lus[page.number] += en_plus
-                images_lues += n_img
-        texte, _ = assembler(lus[page.number])
+                mots += en_plus
+                a.images_lues += n_img
+        a.mots[page.number] = mots
+        texte, _ = assembler(mots)
         for d, f, type_ in anon.detecter(texte):
             anon._etiquette(type_, texte[d:f])
+    anon.page = None
+    return a
 
-    # 2e passage : caviardage, avec tous les noms du document connus
-    for page in src:
+
+def zones_detaillees(mots, anon):
+    """Comme zones_a_noircir, mais chaque bande garde la valeur masquée : (x0, y0, x1, y1, étiquette, valeur)."""
+    texte, positions = assembler(mots)
+    bandes = []
+    for d, f, type_ in anon.detecter(texte):
+        valeur = texte[d:f]
+        etiquette = anon._etiquette(type_, valeur)
+        par_ligne = {}
+        for mot, (a, b) in zip(mots, positions):
+            if a < f and b > d:
+                x0, y0, x1, y1 = mot[:4]  # mot entier (plus sûr que de couper au milieu d'un mot)
+                r = par_ligne.get(mot[5])
+                par_ligne[mot[5]] = (x0, y0, x1, y1) if r is None else (
+                    min(r[0], x0), min(r[1], y0), max(r[2], x1), max(r[3], y1))
+        bandes += [(*r, etiquette, valeur) for r in par_ligne.values()]
+    return bandes
+
+
+def bandes_pdf(analyse, anon):
+    """2e passage : bandes proposées pour chaque page, {n° de page: [(x0, y0, x1, y1, étiquette, valeur)]},
+    avec tous les noms connus (de ce document et des autres documents analysés avec le même moteur)."""
+    resultat = {}
+    for page in analyse.src:
         anon.page = page.number + 1
-        rects, trouves, n = zones_a_noircir(lus.pop(page.number), anon)
-        if getattr(anon, "logos", True) and not anon.images_entieres and page.number not in scans:
-            logos = bandes_logos(page, anon)
-            if logos:
-                rects = [r for r in rects if not any(i[0] <= (r[0] + r[2]) / 2 <= i[2] and
-                                                     i[1] <= (r[1] + r[3]) / 2 <= i[3] for i in logos)]
-                anon.utilisees.add("[LOGO_1]")
-            rects += logos
-        if anon.images_entieres and page.number not in scans:
-            images = bandes_images(page, anon)
-            if images:  # le texte lu dans ces images est inutile : l'image entière est couverte
-                rects = [r for r in rects if not any(i[0] <= (r[0] + r[2]) / 2 <= i[2] and
-                                                     i[1] <= (r[1] + r[3]) / 2 <= i[3] for i in images)]
-                anon.utilisees.add("[IMAGE_1]")
-            rects += images
-        if page.number in scans:
+        bandes = zones_detaillees(analyse.mots.get(page.number, []), anon)
+        speciales = []
+        if page.number not in analyse.scans:
+            if anon.images_entieres:
+                speciales = bandes_images(page, anon)
+            elif getattr(anon, "logos", True):
+                speciales = bandes_logos(page, anon)
+        if speciales:  # le texte lu dans ces images est inutile : l'image entière est couverte
+            bandes = [r for r in bandes if not any(i[0] <= (r[0] + r[2]) / 2 <= i[2] and
+                                                   i[1] <= (r[1] + r[3]) / 2 <= i[3] for i in speciales)]
+            bandes += [(*i[:4], i[4], "") for i in speciales]
+        resultat[page.number] = bandes
+    anon.page = None
+    return resultat
+
+
+def ecrire_pdf_caviarde(analyse, bandes, anon, sortie):
+    """Écrit le PDF caviardé avec les bandes données ({page: [(x0, y0, x1, y1, étiquette, valeur)]}, en points).
+    Pages numériques : vrai caviardage (texte et pixels supprimés). Pages scannées : image noircie.
+    Renvoie le nombre de données masquées."""
+    import io
+    pymupdf, src = analyse.pymupdf, analyse.src
+    sortie = Path(sortie)
+    out = pymupdf.open()
+    secrets, en_image, vues = [], [], set()
+    for page in src:
+        rects = [b[:5] for b in bandes.get(page.number, [])]
+        trouves = [b[5] for b in bandes.get(page.number, []) if b[5]]
+        for b in bandes.get(page.number, []):
+            if (page.number, b[4], b[5]) not in vues:  # une donnée = une fois, même sur deux lignes
+                vues.add((page.number, b[4], b[5]))
+                anon.compter(base_etiquette(b[4]).strip("[]").rsplit("_", 1)[0])
+            if hasattr(anon, "utilisees"):
+                anon.utilisees.add(base_etiquette(b[4]))
+        if page.number in analyse.scans:
             # Page scannée : on la transforme en image, on noircit, et on ne garde que l'image.
             # Toute couche de texte (cachée ou non) disparaît du fichier produit.
             image = rendu_sur(page)
             if image is None:  # page impossible à afficher : remplacée par une page blanche signalée
                 nouvelle = out.new_page(width=page.rect.width or 595, height=page.rect.height or 842)
                 nouvelle.insert_text((72, 72), "Page illisible dans le document d'origine", fontsize=12)
-                total += n
                 continue
-            image = noircir_image(image, rects, anon=anon)
+            k = image.width / page.rect.width  # points -> pixels
+            image = noircir_image(image, [(x0 * k, y0 * k, x1 * k, y1 * k, e) for x0, y0, x1, y1, e in rects],
+                                  anon=anon)
             image = image.resize((image.width * 2 // 3, image.height * 2 // 3))  # 200 dpi suffisent
             tampon = io.BytesIO()
             image.save(tampon, format="JPEG", quality=80)
@@ -1741,10 +1809,8 @@ def _caviarder_pdf(chemin, anon, sortie, secours=False):
             else:
                 secrets += trouves
                 out.insert_pdf(src, from_page=page.number, to_page=page.number)
-        total += n
-    anon.page = None
-    if images_lues:
-        print(f"  ℹ Texte lu dans {images_lues} image(s) incorporée(s) (tampons, captures, photos…).")
+    if analyse.images_lues:
+        print(f"  ℹ Texte lu dans {analyse.images_lues} image(s) incorporée(s) (tampons, captures, photos…).")
     page_legende(out, anon)
     # Nettoyage : métadonnées (auteur…), pièces jointes, liens, formulaires, texte caché, commentaires
     out.scrub()
@@ -1752,20 +1818,20 @@ def _caviarder_pdf(chemin, anon, sortie, secours=False):
         for annot in list(page.annots()):
             page.delete_annot(annot)
 
-    if non_lues:
+    if analyse.non_lues:
         sortie = sortie.with_name(f"{sortie.stem}_INCOMPLET{sortie.suffix}")
-        print(f"  ⚠ NE PAS DIFFUSER : pages {plages(non_lues)} scannées et NON lues (Tesseract absent).")
+        print(f"  ⚠ NE PAS DIFFUSER : pages {plages(analyse.non_lues)} scannées et NON lues (Tesseract absent).")
         print("    Faites installer Tesseract (voir LISEZMOI.txt) puis relancez ce fichier.")
     if en_image:
         print(f"  ℹ Pages {plages(en_image)} : le caviardage normal laissait du texte lisible, "
               "elles ont été converties en images noircies.")
-    if par_couche:
-        print(f"  ⚠ Pages {plages(par_couche)} : scan lu grâce au texte déjà présent dans le PDF (sans Tesseract).")
+    if analyse.par_couche:
+        print(f"  ⚠ Pages {plages(analyse.par_couche)} : scan lu grâce au texte déjà présent dans le PDF "
+              "(sans Tesseract).")
         print("    Qualité variable : relisez-les attentivement.")
     anon.fichier_produit = sortie
 
     out.save(str(sortie), garbage=4, deflate=True, clean=True)
-    src.close()
     out.close()
 
     # Contrôle : aucune donnée caviardée ne doit subsister dans le fichier produit
@@ -1784,7 +1850,7 @@ def _caviarder_pdf(chemin, anon, sortie, secours=False):
         print(f"  ⚠ CONTRÔLE : {len(restes)} élément(s) encore lisible(s) dans le PDF, à vérifier :")
         for x, pages in list(restes.items())[:8]:
             print(f"     « {x} » page(s) {plages(pages)}")
-    return total
+    return len(vues)
 
 
 def caviarder_image(chemin, anon, sortie):
@@ -2157,6 +2223,26 @@ def est_un_resultat(chemin):
             or chemin.name == NOM_CLE)
 
 
+def renommer_produit(chemin, produit, anon):
+    """Nom de fichier anonymisé APRÈS lecture du contenu : les noms du document y sont reconnus."""
+    chemin, produit = Path(chemin), Path(produit)
+    nouveau = nom_anonyme(chemin.stem, anon)
+    if nouveau != chemin.stem:
+        fin = produit.name[len(chemin.stem):]  # « _caviarde.pdf », « _caviarde_INCOMPLET.pdf »…
+        cible = produit.with_name(nouveau + fin)
+        deja = getattr(anon, "noms_produits", None)
+        if deja is None:
+            deja = anon.noms_produits = set()
+        k = 2
+        while cible.name.lower() in deja:  # deux originaux qui donneraient le même nom
+            cible = produit.with_name(f"{nouveau} ({k}){fin}")
+            k += 1
+        produit.replace(cible)
+        produit = cible
+    anon.noms_produits = getattr(anon, "noms_produits", set()) | {produit.name.lower()}
+    return produit
+
+
 def traiter_fichier(chemin, anon, dossier_sortie=None, texte=False, cle=True, anonymiser_nom=True):
     """Traite un fichier. Renvoie (fichier produit, nombre d'éléments masqués, alertes).
     Avec cle=True, les étiquettes sont celles de la clé du dossier (même personne = même étiquette
@@ -2180,21 +2266,7 @@ def traiter_fichier(chemin, anon, dossier_sortie=None, texte=False, cle=True, an
     n = fonction(chemin, anon, sortie)
     produit = anon.fichier_produit or sortie
     if anonymiser_nom and produit.exists():
-        # Nom de fichier anonymisé APRÈS lecture du contenu : les noms du document y sont reconnus
-        nouveau = nom_anonyme(chemin.stem, anon)
-        if nouveau != chemin.stem:
-            fin = produit.name[len(chemin.stem):]  # « _caviarde.pdf », « _caviarde_INCOMPLET.pdf »…
-            cible = produit.with_name(nouveau + fin)
-            deja = getattr(anon, "noms_produits", None)
-            if deja is None:
-                deja = anon.noms_produits = set()
-            k = 2
-            while cible.name.lower() in deja:  # deux originaux qui donneraient le même nom
-                cible = produit.with_name(f"{nouveau} ({k}){fin}")
-                k += 1
-            produit.replace(cible)
-            produit = cible
-        anon.noms_produits = getattr(anon, "noms_produits", set()) | {produit.name.lower()}
+        produit = renommer_produit(chemin, produit, anon)
     if cle:
         ecrire_cle(chemin_cle(chemin, dossier), anon)
     alertes = [f"{mot} (p. {plages(sorted(pages))})" if pages else mot for mot, pages in anon.alertes.items()]

@@ -93,6 +93,7 @@ class Application:
         self.maj_progression = None      # texte affiché pendant le téléchargement
         self.maj_masquee = False
         self.panneau = None              # fenêtre « Personnaliser »
+        self.lecteur = None              # fenêtre de relecture des PDF
         self.onglet_actif = "anonymiser"
         self.options_ouvertes = False
         sys.stdout = sys.stderr = Journal(self.file)
@@ -198,7 +199,8 @@ class Application:
         # Choix du mode
         haut = tk.Frame(corps, bg=th.fond)
         haut.pack(fill="x", padx=px(10), pady=(px(6), 0))
-        self.choix_mode = Selecteur(haut, th, [("anonymiser", "Anonymiser"), ("remettre", "Remettre les vrais noms")],
+        self.choix_mode = Selecteur(haut, th, [("anonymiser", "Anonymiser"), ("relire", "Relire des PDF"),
+                                                ("remettre", "Remettre les noms")],
                                     self.mode.get(), self.mode.set, petit=False)
         self.choix_mode.pack(side="left")
         self.resume = tk.Label(corps, text="", bg=th.fond, fg=th.discret, font=th.f(10), justify="left", anchor="w")
@@ -469,10 +471,13 @@ class Application:
             return
         remettre = self.mode.get() == "remettre"
         self.choix_mode.choisir(self.mode.get())
-        self.resume.configure(text=("Les étiquettes [P1], [PERSONNE_1]… redeviennent les vrais noms."
-                                    if remettre else
-                                    "Glissez, collez ou choisissez des documents : les originaux ne sont "
-                                    "pas modifiés, les résultats vont dans « Anonymisés »."))
+        self.resume.configure(text=(
+            "Les étiquettes [P1], [PERSONNE_1]… redeviennent les vrais noms." if remettre else
+            "Déposez un ou plusieurs PDF : ils s’ouvrent avec le caviardage proposé et la table de "
+            "correspondance, pour corriger en direct avant d’exporter (même code dans tous les PDF)."
+            if self.mode.get() == "relire" else
+            "Glissez, collez ou choisissez des documents : les originaux ne sont "
+            "pas modifiés, les résultats vont dans « Anonymisés »."))
         self.dessiner_zone()
 
     def dessiner_zone(self, survol=False):
@@ -496,7 +501,9 @@ class Application:
                          dash=(7, 5), width=max(1, round(2 * k)))
 
         remettre = self.mode.get() == "remettre"
-        if remettre:
+        if self.mode.get() == "relire":
+            texte = "Déposez les PDF à relire ensemble" if GLISSER_OK else "Cliquez pour choisir des PDF"
+        elif remettre:
             texte = "Déposez les documents à remettre en clair" if GLISSER_OK else "Cliquez pour choisir"
         else:
             texte = "Déposez vos fichiers ou dossiers ici" if GLISSER_OK else "Cliquez pour choisir vos fichiers"
@@ -522,6 +529,7 @@ class Application:
         z.create_text(cx, haut + 128 * k, text=sous, fill=th.discret, font=th.f(9))
         z.create_text(cx, haut + 150 * k, width=max(120, l - 40), justify="center",
                       text=("Word · Excel · PowerPoint · texte — avec [P1], [PERSONNE_1]…" if remettre
+                            else "PDF — plusieurs à la fois pour un caviardage commun" if self.mode.get() == "relire"
                             else "PDF · Word · Excel · PowerPoint · images · texte"),
                       fill=th.accent, font=th.f(9, "bold"))
 
@@ -561,6 +569,8 @@ class Application:
             return
         if self.mode.get() == "remettre":
             return self.ajouter_remise(chemins)
+        if self.mode.get() == "relire":
+            return self.ajouter_relecture(chemins)
         from anonymiser import FORMATS, FORMATS_TEXTE, est_un_resultat, NOM_CLE
         extensions = set(FORMATS) | set(FORMATS_TEXTE)
         fichiers, ignores = [], []
@@ -600,6 +610,31 @@ class Application:
                        images=self.images.get(), noir=self.noir.get(), garder_logos=self.garder_logos.get())
         self.travaux.put(("anonymiser", fichiers, options))
         self.ecrire(f"{len(fichiers)} fichier(s) ajouté(s).", "info")
+
+    def options(self):
+        return dict(salaires=self.salaires.get(), entreprises=self.entreprises.get(),
+                    garder_nom=self.garder_nom.get(), texte=self.texte.get(), lieux=self.lieux.get(),
+                    images=self.images.get(), noir=self.noir.get(), garder_logos=self.garder_logos.get())
+
+    def ajouter_relecture(self, chemins):
+        """Mode « Relire des PDF » : les PDF déposés s'ouvrent ensemble dans le lecteur."""
+        pdfs = []
+        for c in map(Path, chemins):
+            candidats = sorted(c.rglob("*.pdf")) if c.is_dir() else [c]
+            for f in candidats:
+                if f.suffix.lower() != ".pdf":
+                    self.ecrire(f"✗ {f.name} : la relecture ne concerne que les PDF (utilisez « Anonymiser »).")
+                elif f.exists() and not re.search(r"_(caviarde|anonymise)(_INCOMPLET)?$", f.stem):
+                    pdfs.append(f)
+        if not pdfs:
+            self.ecrire("Aucun PDF à relire dans ce dépôt.", "info")
+            return
+        if self.lecteur is not None and self.lecteur.winfo_exists():
+            self.ecrire("✗ Une relecture est déjà ouverte : terminez-la (Fermer) avant d’en commencer une autre.")
+            self.lecteur.lift()
+            return
+        self.travaux.put(("relire", pdfs, self.options()))
+        self.ecrire(f"{len(pdfs)} PDF à relire : analyse en cours…", "info")
 
     def ajouter_remise(self, chemins):
         """Mode « Remettre les vrais noms » : chaque document est associé à sa clé de pseudonymes."""
@@ -662,6 +697,36 @@ class Application:
             genre, fichiers, options = self.travaux.get()
             self.file.put(("nouveau_lot", None))
             self.file.put(("debut", None))
+            if genre == "relire":
+                self.anon.configurer(inclure_org=not options["entreprises"], masquer_salaires=options["salaires"],
+                                     inclure_lieux=options["lieux"])
+                self.anon.couleurs, self.anon.images_entieres = not options["noir"], options["images"]
+                self.anon.logos = not options.get("garder_logos")
+                self.anon.noms_produits = set()
+                try:
+                    import relecture
+                    session = relecture.Session(self.anon, fichiers, journal=lambda t: self.file.put(("journal", t)))
+                    session.analyser(progression=lambda t: self.file.put(("etat", t)))
+                    if session.analyses:
+                        self.file.put(("relecture", session))
+                        self.file.put(("etat", "Relecture ouverte : corrigez puis « Exporter les PDF caviardés »."))
+                except Exception as e:
+                    self.file.put(("journal", f"✗ Relecture impossible : {e}"))
+                self.file.put(("fin", None))
+                continue
+            if genre == "exporter_relecture":
+                session = fichiers
+                try:
+                    produits = session.exporter(journal=lambda t: self.file.put(("journal", t)))
+                    for produit in produits:
+                        self.file.put(("dossier", produit.parent))
+                        self.file.put(("resultat", produit))
+                    self.file.put(("export_relecture", produits))
+                except Exception as e:
+                    self.file.put(("journal", f"✗ Export impossible : {e}"))
+                    self.file.put(("export_relecture", []))
+                self.file.put(("fin", None))
+                continue
             if genre == "remettre":
                 for i, (f, cle) in enumerate(fichiers, 1):
                     self.file.put(("etat", f"Remise en clair {i}/{len(fichiers)} : {f.name}"))
@@ -732,6 +797,12 @@ class Application:
                     self.barre.stop()
                     self.barre.pack_forget()
                     self.afficher_etat(f"Terminé. {CTRL}C pour copier les fichiers produits.")
+                elif genre == "relecture":
+                    import lecteur
+                    self.lecteur = lecteur.Lecteur(self, valeur)
+                elif genre == "export_relecture":
+                    if self.lecteur is not None and self.lecteur.winfo_exists():
+                        self.lecteur.export_termine(valeur)
                 elif genre == "maj_trouvee":
                     self.maj_info, self.maj_masquee = valeur, False
                     self.afficher_banniere_maj()

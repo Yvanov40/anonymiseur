@@ -240,6 +240,36 @@ def autotest(args):
             ok = False
             note(f"ÉCHEC logos : couleurs des images après traitement {couleurs}")
 
+        # --- relecture de plusieurs PDF ensemble : codes communs, ajout à la main, retrait, export
+        import relecture
+        (dossier / "relecture").mkdir()
+        for nom, lignes in (("a.pdf", ["Bail entre Monsieur Paul VERNIER et Bouchard & Fils.",
+                                        "Contrat n° 2024-58741. Loyer : 1 250 euros."]),
+                            ("b.pdf", ["Dossier suivi par VERNIER, copie à Bouchard & Fils."])):
+            r = pymupdf.open(); pr = r.new_page()
+            for i, l in enumerate(lignes):
+                pr.insert_text((50, 80 + 22 * i), l, fontsize=11)
+            r.save(dossier / "relecture" / nom)
+        session = relecture.Session(anon, sorted((dossier / "relecture").glob("*.pdf")), journal=lambda t: None)
+        session.analyser()
+        codes = {l["code"]: l for l in session.table()}
+        personne = next((l for l in codes.values() if l["type"] == "PERSONNE"), None)
+        n_ajout = session.masquer_partout("Bouchard & Fils", "ORGANISATION")
+        reference = next((l["etiquette"] for l in session.table() if l["type"] == "REFERENCE"), None)
+        if reference:
+            session.basculer(reference, False)
+        produits_relus = session.exporter(anonymiser_nom=False, journal=lambda t: None)
+        textes = {pr.name: " ".join(pg.get_text() for pg in pymupdf.open(pr)) for pr in produits_relus}
+        session.fermer()
+        lisibles = [n for n, t in textes.items() if "VERNIER" in t or "Bouchard" in t]
+        if (personne and personne["docs"] == {0, 1} and n_ajout == 2 and not lisibles and reference
+                and "2024-58741" in textes.get("a_caviarde.pdf", "")):
+            note("OK     relecture de PDF (même code dans 2 documents, ajout à la main, retrait, export)")
+        else:
+            ok = False
+            note(f"ÉCHEC relecture : personne={personne and sorted(personne['docs'])}, ajout={n_ajout}, "
+                 f"encore lisible={lisibles}, référence laissée visible={reference}")
+
         # --- numéros de contrat
         rates = [t for t, secret in CONTRATS if secret in anon.anonymiser(t)[0]]
         trop = [t for t in CONTRATS_GARDES if anon.anonymiser(t)[0] != t]
@@ -323,10 +353,24 @@ def autotest(args):
             app.racine.after(3300, lambda: app.file.put(("maj_trouvee", {
                 "numero": 99, "nom": "v99", "page": maj.PAGE, "fichier": {"name": "test.exe"}})))
             app.racine.after(3800, lambda: app.changer_reglage("mode", "clair"))
+
+            def ouvrir_lecteur():  # lecteur de relecture : affichage, ajout à la main, navigation, zoom
+                import lecteur
+                if app.anon is None:
+                    return app.racine.after(500, ouvrir_lecteur)
+                s2 = relecture.Session(app.anon, sorted((dossier / "relecture").glob("*.pdf")), journal=lambda t: None)
+                s2.analyser()
+                lec = app.lecteur = lecteur.Lecteur(app, s2)
+                lec.after(300, lambda: lec.masquer_partout("Bouchard & Fils", "ORGANISATION"))
+                lec.after(600, lambda: lec.aller_a(s2.table()[0]["etiquette"]))
+                lec.after(900, lambda: (lec.voir_dessous.set(True), lec.redessiner_bandes(), lec.zoomer(1.2)))
+                lec.after(1200, lambda: lec.ouvrir(1))
+                lec.after(1600, lambda: (setattr(s2, "modifie", False), lec.fermer()))
+            app.racine.after(4200, ouvrir_lecteur)
             if sys.platform == "win32":
                 app.racine.after(1500, lambda: app.afficher_onglet("fenetres"))
                 app.racine.after(3000, lambda: app.afficher_onglet("anonymiser"))
-            app.racine.after(4500, app.racine.destroy)
+            app.racine.after(7500, app.racine.destroy)
             app.lancer()
             if erreurs_tk:
                 ok = False
