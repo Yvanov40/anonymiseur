@@ -489,18 +489,26 @@ def autotest(args):
             ps.insert_image(ps.rect, stream=tampon.getvalue()); sd.save(dp / "scan.pdf")
             ed = E.DocumentPDF(dp / "scan.pdf")
             lignes_scan = ed.lignes(0)
+            def image_page():
+                info = max(ed.doc[0].get_image_info(xrefs=True), key=lambda i: i["width"] * i["height"])
+                pm = pymupdf.Pixmap(ed.doc, info["xref"])
+                return Image.frombytes("RGB" if pm.n >= 3 else "L", (pm.width, pm.height), pm.samples).convert("RGB")
+            # début de ligne (« Attestation pour ») : pixels de l'image du scan, avant / après
+            limite = int(lignes_scan[0].mots[1][2] * 2000 / 595) if lignes_scan and len(lignes_scan[0].mots) > 2 else 1
+            avant_px = image_page().crop((0, 0, limite, 500)).tobytes()
             explication = ed.remplacer(lignes_scan[0], "Attestation pour Madame Claire MARTIN,") if lignes_scan else ""
+            debut_intact = image_page().crop((0, 0, limite, 500)).tobytes() == avant_px
             cherchable = ed.rendre_cherchable()
             ed.enregistrer(dp / "scan_modifie.pdf")
             ed.fermer()
             sm = pymupdf.open(dp / "scan_modifie.pdf")
             relu_scan = A.assembler(A.mots_ocr(A.rendu(sm[0])))[0]
-            if ("MARTIN" in relu_scan.upper() and "VERNIER" not in relu_scan.upper() and cherchable == 1
+            if ("MARTIN" in relu_scan.upper() and "VERNIER" not in relu_scan.upper() and cherchable == 1 and debut_intact
                     and sm[0].search_for("Claire")):
-                note(f"OK     lecteur PDF : scan modifié et relu par OCR ({explication}), texte rendu cherchable")
+                note(f"OK     lecteur PDF : scan modifié mot à mot (début de ligne intact) et relu par OCR ({explication}), texte rendu cherchable")
             else:
                 ok = False
-                note(f"ÉCHEC lecteur PDF (scan) : relu {relu_scan[:60]!r}, cherchable={cherchable}")
+                note(f"ÉCHEC lecteur PDF (scan) : relu {relu_scan[:60]!r}, cherchable={cherchable}, début de ligne intact={debut_intact}")
             sm.close()
             # la police d'un scan est reconnue parmi celles de l'ordinateur
             reconnues, essais = 0, 0

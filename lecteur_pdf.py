@@ -1102,6 +1102,9 @@ class LecteurPDF(tk.Frame):
             f.destroy()
             if nouveau == ligne.texte:
                 return
+            if ligne.scan:
+                self.statut("Modification du scan : lecture des lettres de la page…")
+                self.update_idletasks()
             try:
                 explication = self.pdf.remplacer(ligne, nouveau)
             except Exception as e:  # noqa: BLE001
