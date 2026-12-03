@@ -95,7 +95,8 @@ class Application:
         self.panneau = None              # fenêtre « Personnaliser »
         self.session = None              # relecture en cours (documents ouverts)
         self.espace = None               # écran de relecture (pages, table, Suivi)
-        self.document_pdf = None         # PDF ouvert dans l'onglet « Lecteur PDF »
+        self.document_pdf = None         # PDF affiché dans l'onglet « Lecteur PDF »
+        self.documents_pdf = []          # tous les PDF ouverts dans le Lecteur PDF
         self.lecteur_pdf = None
         self.fenetre_options = None
         self.onglet_actif = "anonymiser"
@@ -368,9 +369,9 @@ class Application:
 
     def quitter(self):
         import json
-        if self.document_pdf is not None and self.document_pdf.modifie:
+        if any(d.modifie for d in self.documents_pdf):
             from tkinter import messagebox
-            if not messagebox.askyesno("Anonymiseur", "Le PDF ouvert dans le Lecteur PDF a des modifications non "
+            if not messagebox.askyesno("Anonymiseur", "Un PDF ouvert dans le Lecteur PDF a des modifications non "
                                                       "enregistrées. Quitter quand même ?"):
                 return
         try:

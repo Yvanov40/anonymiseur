@@ -420,6 +420,38 @@ def autotest(args):
                 note(f"ÉCHEC lecteur PDF : {nouveau and nouveau['text']!r} police={nouveau and nouveau['font']} "
                      f"(origine {police_avant}, {explication}) rotation={relu[1].rotation}")
             relu.close()
+            # organiser, fractionner, commenter, plusieurs PDF
+            try:
+                eo = E.DocumentPDF(dp / "numerique.pdf")
+                autre = E.DocumentPDF(dp / "extrait.pdf")
+                eo.pivoter(1)
+                eo.fractionner(1, 300)            # page pivotée coupée en deux
+                eo.inserer_espace(0, 115, 72)     # 2,5 cm ouverts entre les deux lignes
+                eo.ajouter_note(0, 400, 60, "À vérifier")
+                eo.surligner(0, (55, 85, 300, 110))
+                eo.texte_libre(0, 60, 300, "Texte ajouté\nsur deux lignes")
+                eo.page_blanche(0)
+                eo.copier_page_de(autre, 0, -1)
+                eo.deplacer_page(len(eo) - 1, 0)
+                notes = [g for _r, g, _c, _x in eo.annotations(1)]
+                eo.enregistrer(dp / "organise.pdf")
+                eo.fermer(); autre.fermer()
+                ro = pymupdf.open(dp / "organise.pdf")
+                hauteurs = [round(pg.rect.height) for pg in ro]
+                mots_p1 = {w[4]: w[1] for w in ro[1].get_text("words")}
+                ecart = mots_p1.get("Loyer", 0) - mots_p1.get("VERNIER", 0)
+                bilan_org = (len(ro), hauteurs, sorted(notes), round(ecart), ro[0].get_text())
+                ro.close()
+                if (bilan_org[0] == 5 and hauteurs[1] == 842 + 72 and sorted(notes) == ["FreeText", "Highlight", "Text"]
+                        and 95 < ecart < 110 and "VERNIER" in bilan_org[4] and 300 in hauteurs):
+                    note("OK     lecteur PDF : notes, surlignage, texte ajouté, page coupée en deux, espace ouvert, "
+                         "page blanche, page copiée d’un autre PDF et déplacée")
+                else:
+                    ok = False
+                    note(f"ÉCHEC lecteur PDF (organiser) : {bilan_org}")
+            except Exception:  # noqa: BLE001
+                ok = False
+                note("ÉCHEC lecteur PDF (organiser) :\n" + traceback.format_exc())
             # page scannée : modification de l'image, relue par OCR ; puis texte rendu cherchable
             image = Image.new("RGB", (2000, 500), (250, 248, 240))
             ImageDraw.Draw(image).text((120, 150), "Attestation pour Monsieur Paul VERNIER,", fill=(30, 30, 40),
@@ -541,6 +573,7 @@ def autotest(args):
             app.racine.after(1200, lambda: app.changer_reglage("palette", "indigo"))
             app.racine.after(2300, lambda: app.changer_reglage("taille", "grande"))
             def essai_lecteur_pdf():
+                import lecteur_pdf
                 if not (dossier / "lecteur_pdf" / "numerique.pdf").exists():
                     return
                 app.afficher_onglet("pdf")
@@ -551,7 +584,23 @@ def autotest(args):
                 lp.recherche.set("VERNIER")
                 lp.chercher()
                 lp.zoomer(1.2)
-                app.racine.after(300, lambda: app.afficher_onglet("anonymiser"))
+                lp.ouvrir(dossier / "lecteur_pdf" / "extrait.pdf")      # deuxième PDF : arborescence
+                lp.tout_replier.set(True); lp.basculer_tout()
+                lp.tout_replier.set(False); lp.basculer_tout()
+                for outil, _ in lecteur_pdf.OUTILS:
+                    lp.choisir_outil(outil)
+                try:
+                    lp.activer(lp.documents[1])
+                    lp.fractionner(0, 200)                              # 1 page -> 2
+                    lp.deplacer(lp.documents[0], 0, lp.documents[1], 1)  # vignette glissée vers l'autre PDF -> 3
+                    lp.activer(lp.documents[0])
+                    if not (len(lp.documents) == 2 and len(lp.documents[1]) == 3):
+                        raise AssertionError(f"arborescence : {[len(d) for d in lp.documents]} pages")
+                finally:
+                    for d in list(lp.documents):
+                        d.modifie = False
+                        lp.fermer_document(d)
+                    app.racine.after(300, lambda: app.afficher_onglet("anonymiser"))
             app.racine.after(2900, essai_lecteur_pdf)
             app.racine.after(3300, lambda: app.file.put(("maj_trouvee", {
                 "numero": 99, "nom": "v99", "page": maj.PAGE, "fichier": {"name": "test.exe"}})))

@@ -51,9 +51,17 @@ l'emplacement des bandes et la page de légende est retirée.
 
 ## Lecteur PDF (onglet)
 
-Onglet **Lecteur PDF** : ouvrir (ou glisser) un PDF, vignettes des pages, zoom, recherche, pivoter, supprimer,
-extraire des pages, ajouter un PDF à la fin, imprimer, enregistrer. **OCR : rendre cherchable** ajoute le texte
-lu sous les pages scannées (sélection, copie et recherche possibles).
+Onglet **Lecteur PDF** : ouvrir (ou glisser) **plusieurs PDF** ; à gauche, chaque PDF est un dossier
+repliable avec ses pages (case **Tout replier**, ✕ pour fermer). Zoom, recherche, imprimer, enregistrer.
+
+- **Organiser** : glisser une vignette pour déplacer la page (vers un autre PDF : la page y est copiée) ;
+  clic droit sur une vignette : pivoter ↺ ↻, monter / descendre, page blanche, supprimer, insérer un PDF après.
+  Boutons : pivoter, supprimer, page blanche, extraire des pages, insérer un PDF après la page affichée.
+- **Commentaires** : outils 💬 Note, 🖍 Surligner (glisser sur le texte), T Ajouter du texte ; clic sur un
+  commentaire pour le modifier ou le supprimer. Ce sont des annotations PDF standard (visibles partout).
+- **✂ Fractionner** : cliquer à la hauteur voulue pour **couper la page en deux** pages, ou **ouvrir un espace**
+  de 2, 5 ou 10 cm (la page s'allonge) pour écrire au milieu. Aussi au clic droit sur une page.
+- **OCR : rendre cherchable** ajoute le texte lu sous les pages scannées (sélection, copie et recherche).
 
 **Modifier le texte** (police d'origine conservée) : survolez une ligne et cliquez.
 - Page numérique : le texte est réécrit avec la police **intégrée au PDF**, même taille et même couleur ; si elle

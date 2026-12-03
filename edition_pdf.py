@@ -296,11 +296,131 @@ class DocumentPDF:
         self.oublier()
         self.modifie = True
 
-    def ajouter_pdf(self, chemin):
+    def ajouter_pdf(self, chemin, apres=None):
+        """Insère un PDF à la fin (ou après la page « apres »)."""
         autre = pymupdf.open(str(chemin))
-        self.doc.insert_pdf(autre)
+        self.doc.insert_pdf(autre, start_at=-1 if apres is None else apres + 1)
         autre.close()
+        self.oublier()
         self.modifie = True
+
+    def copier_page_de(self, autre, n, position):
+        """Copie la page n d'un autre DocumentPDF à la position donnée (glisser une vignette d'un PDF à l'autre)."""
+        self.doc.insert_pdf(autre.doc, from_page=n, to_page=n, start_at=position)
+        self.oublier()
+        self.modifie = True
+
+    def page_blanche(self, apres):
+        """Insère une page blanche (même format que la page « apres »)."""
+        r = self.doc[min(max(apres, 0), len(self.doc) - 1)].rect if len(self.doc) else pymupdf.paper_rect("a4")
+        self.doc.new_page(pno=apres + 1, width=r.width, height=r.height)
+        self.oublier()
+        self.modifie = True
+
+    def _page_figee(self, n):
+        """Copie de la page n dans un document à part, commentaires et champs « imprimés » dans la page."""
+        copie = pymupdf.open()
+        copie.insert_pdf(self.doc, from_page=n, to_page=n)
+        try:
+            copie.bake()
+        except Exception:  # noqa: BLE001 — ancienne version de PyMuPDF : commentaires non recopiés
+            pass
+        return copie
+
+    def _morceaux(self, n, morceaux, hauteurs):
+        """Remplace la page n par des pages faites de bandes horizontales de l'ancienne.
+        morceaux : [(page de destination, y de départ dans la page, (y0, y1) découpé dans l'ancienne)]."""
+        page = self.doc[n]
+        r = page.rect  # coordonnées affichées (page déjà pivotée)
+        copie = self._page_figee(n)
+        if copie[0].rotation:  # page pivotée : d'abord redressée telle qu'elle s'affiche
+            angle = copie[0].rotation
+            copie[0].set_rotation(0)
+            droite = pymupdf.open()
+            droite.new_page(width=r.width, height=r.height).show_pdf_page(pymupdf.Rect(0, 0, r.width, r.height),
+                                                                          copie, 0, rotate=-angle)
+            copie.close()
+            copie = droite
+        self.doc.delete_page(n)
+        for i, h in enumerate(hauteurs):
+            self.doc.new_page(pno=n + i, width=r.width, height=h)
+        for dest, y_dest, (y0, y1) in morceaux:
+            self.doc[n + dest].show_pdf_page(pymupdf.Rect(0, y_dest, r.width, y_dest + (y1 - y0)), copie, 0,
+                                             clip=pymupdf.Rect(0, y0, r.width, y1))
+        copie.close()
+        self.oublier()
+        self.modifie = True
+
+    def fractionner(self, n, y):
+        """Coupe la page n en deux pages à la hauteur y (en points, coordonnées affichées)."""
+        h = self.doc[n].rect.height
+        if not 4 < y < h - 4:
+            raise ValueError("coupez à l'intérieur de la page")
+        self._morceaux(n, [(0, 0, (0, y)), (1, 0, (y, h))], [y, h - y])
+
+    def inserer_espace(self, n, y, hauteur):
+        """Agrandit la page n en ouvrant un espace blanc de « hauteur » points à la hauteur y."""
+        h = self.doc[n].rect.height
+        if not 0 < y < h:
+            raise ValueError("choisissez un endroit dans la page")
+        self._morceaux(n, [(0, 0, (0, y)), (0, y + hauteur, (y, h))], [h + hauteur])
+
+    # ---------------------------------------------------------------- commentaires
+
+    def annotations(self, n):
+        """[(rect, type, contenu, xref)] des commentaires de la page n."""
+        return [(a.rect, a.type[1], a.info.get("content", ""), a.xref) for a in self.doc[n].annots() or []]
+
+    def ajouter_note(self, n, x, y, texte, auteur="Anonymiseur"):
+        a = self.doc[n].add_text_annot(pymupdf.Point(x, y), texte, icon="Comment")
+        a.set_info(title=auteur, content=texte)
+        a.set_colors(stroke=(1, 0.78, 0.1))
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def surligner(self, n, rect, couleur=(1, 0.92, 0.2)):
+        """Surligne le texte dans le rectangle (ou encadre la zone s'il n'y a pas de texte)."""
+        page = self.doc[n]
+        rect = pymupdf.Rect(rect)
+        mots = [pymupdf.Rect(m[:4]) for m in page.get_text("words") if pymupdf.Rect(m[:4]).intersects(rect)]
+        if mots:
+            a = page.add_highlight_annot([m.quad for m in mots])
+        else:
+            a = page.add_rect_annot(rect)
+            a.set_border(width=1.5)
+        a.set_colors(stroke=couleur)
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def texte_libre(self, n, x, y, texte, taille=11, couleur=(0, 0, 0)):
+        """Zone de texte posée sur la page (modifiable ensuite comme un commentaire)."""
+        page = self.doc[n]
+        lignes = texte.split("\n") or [""]
+        largeur = max(pymupdf.get_text_length(l, fontname="helv", fontsize=taille) for l in lignes) + 6
+        rect = pymupdf.Rect(x, y, min(page.rect.x1, x + largeur), y + len(lignes) * taille * 1.35 + 4)
+        a = page.add_freetext_annot(rect, texte, fontsize=taille, fontname="helv", text_color=couleur,
+                                    fill_color=None, border_width=0)
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def modifier_annotation(self, n, xref, texte):
+        page = self.doc[n]
+        for a in page.annots() or []:
+            if a.xref == xref:
+                a.set_info(content=texte)
+                a.update()
+                self.modifie = True
+
+    def supprimer_annotation(self, n, xref):
+        page = self.doc[n]
+        for a in page.annots() or []:
+            if a.xref == xref:
+                page.delete_annot(a)
+                self.modifie = True
+                return
 
     def extraire(self, pages, sortie):
         nouveau = pymupdf.open()
