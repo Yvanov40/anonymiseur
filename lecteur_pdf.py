@@ -72,13 +72,17 @@ class LecteurPDF(tk.Frame):
                 ("Enregistrer sous", self.enregistrer_sous, "fantome", None),
                 ("Imprimer", self.imprimer, "fantome", "🖨"), ("Fermer", lambda: self.fermer_document(), "fantome", None)):
             Bouton(outils, th, texte, commande, variante, petit=True, icone=icone).pack(side="left", padx=(0, px(6)))
-        tk.Frame(outils, bg=th.bordure, width=1, height=px(24)).pack(side="left", padx=px(6))
+        outils_pages = tk.Frame(self, bg=th.fond)
+        outils_pages.pack(fill="x", padx=px(10), pady=(0, px(4)))
+        tk.Label(outils_pages, text="Pages :", bg=th.fond, fg=th.discret, font=th.f(9)).pack(side="left",
+                                                                                         padx=(0, px(6)))
         for texte, commande in (("↺", lambda: self.action_page("gauche")), ("↻", lambda: self.action_page("pivoter")),
                                 ("Supprimer la page", lambda: self.action_page("supprimer")),
                                 ("Page blanche", lambda: self.action_page("blanche")),
                                 ("Extraire des pages", self.extraire), ("Insérer un PDF", self.ajouter_pdf),
                                 ("OCR : rendre cherchable", self.rendre_cherchable)):
-            Bouton(outils, th, texte, commande, "neutre", petit=True).pack(side="left", padx=(0, px(6)))
+            Bouton(outils_pages, th, texte, commande, "neutre", petit=True).pack(side="left", padx=(0, px(6)))
+        Bouton(outils, th, "Anonymiser ces PDF", self.anonymiser, "plein", petit=True, icone="🕶").pack(side="right")
         bas = tk.Frame(self, bg=th.fond)
         bas.pack(fill="x", side="bottom", padx=px(14), pady=(px(2), px(8)))
         self.etat = tk.Label(bas, text="Ouvrez ou déposez un ou plusieurs PDF.", bg=th.fond, fg=th.discret,
@@ -270,6 +274,19 @@ class LecteurPDF(tk.Frame):
             self.statut("Document envoyé à l’imprimante par défaut.")
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("Lecteur PDF", f"Impression impossible : {e}", parent=self)
+
+    def anonymiser(self):
+        """Envoie les PDF ouverts à l'anonymisation (même fenêtre, fonction « Anonymiser »)."""
+        if not self.documents:
+            self.statut("Ouvrez d’abord un PDF.")
+            return
+        for d in self.documents:
+            if d.modifie:
+                if not messagebox.askyesno("Lecteur PDF", f"« {d.chemin.name} » a des modifications : les enregistrer "
+                                                          "avant de l’anonymiser ?", parent=self):
+                    return
+                self.enregistrer(d)
+        self.app.anonymiser_depuis_lecteur([str(d.chemin) for d in self.documents])
 
     # ------------------------------------------------------------ pages (organiser)
 

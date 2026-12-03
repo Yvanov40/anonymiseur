@@ -175,17 +175,30 @@ class Application:
         barre_titre(self.racine, th.sombre)
         self.styles()
 
-        # Onglets (Windows) : Anonymiser / Fermer les fenêtres
-        haut = tk.Frame(self.racine, bg=th.fond)
-        haut.pack(fill="x", padx=px(14), pady=(px(8), 0))
-        onglets = [("anonymiser", "Anonymiser des documents"), ("pdf", "Lecteur PDF")]
+        # Une seule page : les fonctions sur le côté (lecteur PDF, anonymisation, remise en clair…),
+        # le document au milieu
+        corps = tk.Frame(self.racine, bg=th.fond)
+        corps.pack(fill="both", expand=True)
+        rail = tk.Frame(corps, bg=theme.melange(th.fond, th.texte, 0.04))
+        rail.pack(side="left", fill="y")
+        tk.Label(rail, text="Fonctions", bg=rail["bg"], fg=th.discret, font=th.f(9, "bold"), anchor="w").pack(
+            fill="x", padx=px(12), pady=(px(12), px(6)))
+        onglets = [("pdf", "📄  Lecteur PDF"), ("anonymiser", "🕶  Anonymiser"), ]
         if sys.platform == "win32":  # l'outil « Fermer les fenêtres » n'existe que sous Windows
-            onglets.append(("fenetres", "Fermer les fenêtres"))
-        self.onglets = Selecteur(haut, th, onglets, self.onglet_actif, self.afficher_onglet)
-        self.onglets.pack(side="left")
-        self.page_anon = tk.Frame(self.racine, bg=th.fond)
-        self.page_fenetres = tk.Frame(self.racine, bg=th.fond)
-        self.page_pdf = tk.Frame(self.racine, bg=th.fond)
+            onglets.append(("fenetres", "🪟  Fenêtres"))
+        self.onglets = Selecteur(rail, th, onglets, self.onglet_actif, self.afficher_onglet, vertical=True,
+                                 largeur=px(150))
+        self.onglets.pack(fill="x", padx=px(10))
+        tk.Frame(rail, bg=th.bordure, height=1).pack(fill="x", padx=px(12), pady=px(8))
+        for texte, commande in (("↺  Remettre les noms", self.remise_depuis_rail),
+                                ("📂  Ouvrir les résultats", self.resultats_dans_lecteur)):
+            Bouton(rail, th, texte, commande, "fantome", petit=True, largeur=px(150)).pack(
+                fill="x", padx=px(10), pady=(0, px(6)))
+        contenu = tk.Frame(corps, bg=th.fond)
+        contenu.pack(side="left", fill="both", expand=True)
+        self.page_anon = tk.Frame(contenu, bg=th.fond)
+        self.page_fenetres = tk.Frame(contenu, bg=th.fond)
+        self.page_pdf = tk.Frame(contenu, bg=th.fond)
         self.lecteur_pdf = None
         self.page_anon.pack(fill="both", expand=True)
 
@@ -467,6 +480,24 @@ class Application:
                     garder_nom=self.garder_nom.get(), texte=False, lieux=self.lieux.get(),
                     images=self.images.get(), noir=self.noir.get(), garder_logos=self.garder_logos.get())
 
+    def remise_depuis_rail(self):
+        self.afficher_onglet("anonymiser")
+        self.choisir_remise()
+
+    def resultats_dans_lecteur(self):
+        """Ouvre dans le Lecteur PDF les PDF produits par le dernier export (ou en choisir)."""
+        pdfs = [p for p in getattr(self, "derniers_produits", []) if Path(p).suffix.lower() == ".pdf" and Path(p).exists()]
+        self.afficher_onglet("pdf")
+        if not pdfs:
+            return self.lecteur_pdf.choisir()
+        for p in pdfs:
+            self.lecteur_pdf.ouvrir(p)
+
+    def anonymiser_depuis_lecteur(self, chemins):
+        """Bouton « Anonymiser » du Lecteur PDF : les PDF ouverts passent dans l'anonymisation."""
+        self.afficher_onglet("anonymiser")
+        self.espace.ajouter_fichiers(chemins)
+
     def ajouter_remise(self, chemins):
         """Mode « Remettre les vrais noms » : chaque document est associé à sa clé de pseudonymes."""
         from anonymiser import NOM_CLE, DOSSIER_CLAIR, IMAGES, chercher_cle, est_cle
@@ -572,6 +603,7 @@ class Application:
                     for produit in produits:
                         self.file.put(("dossier", produit.parent))
                         self.file.put(("resultat", produit))
+                    self.derniers_produits = list(produits)
                     self.file.put(("export_relecture", produits))
                 except Exception as e:
                     self.file.put(("erreur", ("Export impossible", e)))

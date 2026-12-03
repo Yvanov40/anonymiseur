@@ -16,6 +16,11 @@ L'Anonymiseur apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous
 
 ## Une seule fenêtre : déposer, relire, exporter
 
+Tout est sur une seule page : à gauche, la barre des **Fonctions** — 📄 Lecteur PDF, 🕶 Anonymiser,
+↺ Remettre les noms, 📂 Ouvrir les résultats (les PDF du dernier export, dans le lecteur) et, sous Windows,
+🪟 Fenêtres. Depuis le lecteur, **Anonymiser ces PDF** envoie les PDF ouverts (enregistrés d'abord s'ils ont
+été modifiés) à l'anonymisation.
+
 L'Anonymiseur s'ouvre directement sur l'écran de relecture. Déposez des PDF, Word, Excel, PowerPoint, images
 ou textes (n'importe où sur la fenêtre, avec « Ajouter des documents » ou Ctrl+V) : ils s'ouvrent ensemble avec le
 caviardage proposé et, à droite, la **table de correspondance** commune (même personne = même code dans

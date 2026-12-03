@@ -458,16 +458,20 @@ class Interrupteur(tk.Frame):
 class Selecteur(tk.Frame):
     """Choix exclusif en « pilules » (ex. Clair / Sombre / Automatique)."""
 
-    def __init__(self, parent, th, choix, valeur, commande, petit=True):
+    def __init__(self, parent, th, choix, valeur, commande, petit=True, vertical=False, largeur=None):
         fond = couleur_de(parent)
         super().__init__(parent, bg=fond)
         self.boutons = {}
+        self.inactive = "fantome" if vertical else "neutre"
         for cle, libelle in choix:
-            b = Bouton(self, th, libelle, lambda c=cle: commande(c), variante="plein" if cle == valeur else "neutre",
-                       petit=petit)
-            b.pack(side="left", padx=(0, px(6)))
+            b = Bouton(self, th, libelle, lambda c=cle: commande(c),
+                       variante="plein" if cle == valeur else self.inactive, petit=petit, largeur=largeur)
+            if vertical:
+                b.pack(fill="x", pady=(0, px(6)))
+            else:
+                b.pack(side="left", padx=(0, px(6)))
             self.boutons[cle] = b
 
     def choisir(self, valeur):
         for cle, b in self.boutons.items():
-            b.variante("plein" if cle == valeur else "neutre")
+            b.variante("plein" if cle == valeur else self.inactive)

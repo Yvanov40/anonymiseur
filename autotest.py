@@ -612,6 +612,8 @@ def autotest(args):
                 lp.recherche.set("VERNIER")
                 lp.chercher()
                 lp.zoomer(1.2)
+                if not {"pdf", "anonymiser"} <= set(app.onglets.boutons):
+                    raise AssertionError("barre des fonctions incomplète")
                 lp.ouvrir(dossier / "lecteur_pdf" / "extrait.pdf")      # deuxième PDF : arborescence
                 lp.tout_replier.set(True); lp.basculer_tout()
                 lp.tout_replier.set(False); lp.basculer_tout()
