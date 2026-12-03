@@ -22,7 +22,9 @@ caviardage proposé et, à droite, la **table de correspondance** commune (même
 tous les PDF). On corrige à la souris avant d'exporter :
 
 - clic sur une bande : la retirer ici, ou retirer cette donnée partout ;
-- glisser sur du texte : le masquer **partout** (tous les documents, même code) ou seulement ici ;
+- glisser sur du texte : le masquer **partout** (tous les documents, même code) ou seulement ici ; ou le
+  rattacher à une **donnée déjà dans la table** (« Masquer partout comme une donnée existante » : « Polo » prend
+  le code de « Paul VERNIER », avec sa propre variante pour être remis exactement à l'identique) ;
 - glisser sur une zone sans texte : masquer la zone (logo, signature, tampon, photo) ;
 - table : interrupteur pour masquer / laisser visible partout, clic sur une ligne pour voir où elle est ;
 - « Voir le texte sous les bandes » pour vérifier ce qui est masqué.
@@ -38,8 +40,14 @@ automatiquement : un nom trouvé dans un nouveau document est aussi masqué dans
 même code. Les corrections déjà faites sont gardées (données laissées visibles, textes masqués « partout »
 rejoués sur les nouveaux documents, zones dessinées).
 
-« Exporter les PDF caviardés » produit les PDF (vrai caviardage, comme d'habitude) dans « Anonymisés » et
-complète la clé de pseudonymes. On peut continuer à corriger et exporter de nouveau.
+« Exporter les documents » demande **le dossier d'export** (le dernier choisi est proposé), y produit les
+documents (vrai caviardage pour les PDF) et y complète la clé de pseudonymes. On peut continuer à corriger et
+exporter de nouveau.
+
+**Remettre les vrais noms** : sélectionnez (ou déposez sur la fenêtre) les documents anonymisés **avec** la clé
+`.json`, ensemble, depuis n'importe quel dossier. Word, Excel, PowerPoint, textes, et désormais aussi les PDF et
+images caviardés depuis la v30 (la clé garde la place de chaque bande) : les valeurs sont réécrites à
+l'emplacement des bandes et la page de légende est retirée.
 
 ## Lecteur PDF (onglet)
 

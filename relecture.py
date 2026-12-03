@@ -382,12 +382,17 @@ class Session:
         self.bandes += nouvelles
         return nouvelles
 
-    def masquer_partout(self, texte, type_, docs=None, noter=True):
-        """Masque le texte dans TOUS les documents (même code partout). Renvoie le nombre d'endroits."""
+    def masquer_partout(self, texte, type_, docs=None, noter=True, comme=None):
+        """Masque le texte dans TOUS les documents (même code partout). Renvoie le nombre d'endroits.
+        comme : étiquette d'une donnée déjà dans la table, à laquelle rattacher ce texte (même code)."""
         cible = _jetons(texte)
         if not cible:
             return 0
-        etiquette = self.anon._etiquette(type_, texte)
+        if comme:
+            etiquette = self.anon.etiquette_comme(comme, texte)
+            type_ = A.base_etiquette(etiquette).strip("[]").rsplit("_", 1)[0]
+        else:
+            etiquette = self.anon._etiquette(type_, texte)
         self.desactivees.discard(A.base_etiquette(etiquette))
         if noter:
             self.manuels.append((texte, type_))
@@ -434,10 +439,11 @@ class Session:
 
     # ------------------------------------------------------------ export
 
-    def exporter(self, anonymiser_nom=True, journal=None):
-        """Écrit un PDF caviardé par document (dans « Anonymisés » à côté de l'original) et complète la clé.
-        Renvoie la liste des fichiers produits."""
+    def exporter(self, anonymiser_nom=True, journal=None, dossier_sortie=None):
+        """Écrit un PDF caviardé par document (dans dossier_sortie, ou « Anonymisés » à côté de l'original) et
+        complète la clé. Renvoie la liste des fichiers produits."""
         journal = journal or self.journal
+        self.dossier_sortie = Path(dossier_sortie) if dossier_sortie else None
         anon = self.anon
         produits = []
         lignes_table = self.table()
@@ -453,7 +459,7 @@ class Session:
             for b in self.bandes:
                 if b.doc == doc and b.actif:
                     bandes.setdefault(b.page, []).append((b.x0, b.y0, b.x1, b.y1, b.etiquette, b.valeur))
-            dossier = analyse.chemin.parent / A.DOSSIER_RESULTATS
+            dossier = self._dossier(analyse.chemin)
             dossier.mkdir(parents=True, exist_ok=True)
             sortie = dossier / f"{analyse.chemin.stem}_caviarde.pdf"
             # Copie fraîche du document : l'original ouvert pour la relecture n'est jamais modifié
@@ -469,7 +475,10 @@ class Session:
             produit = anon.fichier_produit or sortie
             if anonymiser_nom:
                 produit = A.renommer_produit(analyse.chemin, produit, anon)
-            A.ecrire_cle(A.chemin_cle(analyse.chemin, dossier), anon)
+            positions = [[p, round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2), v]
+                         for p, liste in sorted(bandes.items()) for x0, y0, x1, y1, _e, v in liste if v]
+            A.ecrire_cle(A.chemin_cle(analyse.chemin, dossier), anon,
+                         {produit.name: {"pages": len(analyse.src), "bandes": positions}})
             journal(f"✓ {analyse.chemin.name} → {produit.name} ({n} éléments masqués)")
             produits.append(produit)
         self.exporte, self.modifie = True, False
@@ -490,7 +499,8 @@ class Session:
                 partielles.append(ligne["code"])
         anon.forces, anon.exclus = forces, exclus
         try:
-            produit, n, _ = A.traiter_fichier(analyse.source, anon, cle=False, anonymiser_nom=anonymiser_nom)
+            produit, n, _ = A.traiter_fichier(analyse.source, anon, dossier_sortie=self._dossier(analyse.source),
+                                              cle=False, anonymiser_nom=anonymiser_nom)
         finally:
             anon.forces, anon.exclus = [], set()
         A.ecrire_cle(A.chemin_cle(analyse.source, produit.parent), anon)
@@ -505,10 +515,10 @@ class Session:
         from PIL import Image, ImageSequence
         anon = self.anon
         source = analyse.source
-        dossier = source.parent / A.DOSSIER_RESULTATS
+        dossier = self._dossier(source)
         dossier.mkdir(parents=True, exist_ok=True)
         sortie = dossier / f"{source.stem}_caviarde{source.suffix}"
-        pages, n = [], 0
+        pages, n, positions = [], 0, []
         with Image.open(source) as img:
             for i, cadre in enumerate(ImageSequence.Iterator(img)):
                 image = cadre.convert("RGB")
@@ -516,6 +526,8 @@ class Session:
                 k = image.width / largeur_page  # points de l'aperçu -> pixels de l'image
                 rects = [(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, b.etiquette) for b in self.bandes
                          if b.doc == doc and b.page == i and b.actif]
+                positions += [[i, round(b.x0 * k, 1), round(b.y0 * k, 1), round(b.x1 * k, 1), round(b.y1 * k, 1),
+                               b.valeur] for b in self.bandes if b.doc == doc and b.page == i and b.actif and b.valeur]
                 for b in {(b.etiquette, b.valeur) for b in self.bandes if b.doc == doc and b.page == i and b.actif}:
                     anon.compter(A.base_etiquette(b[0]).strip("[]").rsplit("_", 1)[0])
                     n += 1
@@ -525,9 +537,13 @@ class Session:
         else:
             pages[0].save(sortie)
         produit = A.renommer_produit(source, sortie, anon) if anonymiser_nom else sortie
-        A.ecrire_cle(A.chemin_cle(source, dossier), anon)
+        A.ecrire_cle(A.chemin_cle(source, dossier), anon, {produit.name: {"pages": len(pages), "bandes": positions}})
         journal(f"✓ {source.name} → {produit.name} ({n} éléments masqués)")
         return produit
+
+    def _dossier(self, original):
+        """Dossier d'export choisi, sinon « Anonymisés » à côté de l'original."""
+        return getattr(self, "dossier_sortie", None) or Path(original).parent / A.DOSSIER_RESULTATS
 
     def fermer(self):
         for a in self.analyses:

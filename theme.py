@@ -41,6 +41,7 @@ DEFAUT = {
     "mode": "clair",          # clair, sombre, auto (suit Windows / macOS)
     "palette": "nuit",
     "accent_perso": None,     # couleur choisie à la main (remplace l'accent de la palette)
+    "dossier_export": None,   # dernier dossier d’export choisi
     "police": "moderne",
     "taille": "normale",
     "arrondis": "doux",
@@ -360,8 +361,8 @@ class Bouton(tk.Label):
         self.largeur_min = largeur
         super().__init__(parent, bd=0, bg=self.fond, cursor="hand2", compound="center", text=self.texte,
                          font=th.f(10 if petit else 11, "bold"), padx=0, pady=0)
-        self.bind("<Enter>", lambda e: self._etat(survol=True))
-        self.bind("<Leave>", lambda e: self._etat(survol=False))
+        self.bind("<Enter>", lambda e=None: self._etat(survol=True))
+        self.bind("<Leave>", lambda e=None: self._etat(survol=False))
         self.bind("<Button-1>", self._clic)
         self._dessiner()
 

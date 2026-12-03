@@ -175,6 +175,9 @@ class Espace(tk.Frame):
         if self.occupe:
             self.statut("Une analyse est déjà en cours : patientez quelques instants.")
             return
+        if any(Path(c).suffix.lower() == ".json" for c in chemins):
+            self.app.ajouter_remise(chemins)  # fichiers anonymisés + clé : retour aux vrais noms
+            return
         ouverts = {a.source.resolve() for a in self.session.analyses} if self.session else set()
         nouveaux, ignores = [], []
         for c in map(Path, chemins):
@@ -194,7 +197,8 @@ class Espace(tk.Frame):
                     nouveaux.append(f)
         if ignores:
             self.app.ecrire(f"{len(ignores)} fichier(s) ignoré(s) : résultats déjà produits par l’outil ou fichiers "
-                            "temporaires. Déposez les originaux.", "info")
+                            "temporaires. Déposez les originaux — ou, pour remettre les vrais noms, déposez-les "
+                            "avec la clé de pseudonymes (.json).", "info")
         if not nouveaux:
             self.statut("Rien de nouveau à ajouter.")
             return
@@ -540,6 +544,14 @@ class Espace(tk.Frame):
             for type_, libelle in R.TYPES_MANUELS:
                 m.add_command(label=f"Masquer partout (tous les documents) : {libelle}",
                               command=lambda t=type_: self.masquer_partout(texte, t))
+            existantes = [l for l in self.session.table() if l["valeurs"] and l["type"] != "ZONE"]
+            if existantes:
+                sous = tk.Menu(m, tearoff=0, bg=th.carte, fg=th.texte, activebackground=th.accent_doux,
+                               activeforeground=th.texte, font=th.f(10))
+                for l in existantes[:60]:
+                    sous.add_command(label=f"{l['code']}  —  {self._court(l['valeurs'][0], 40)}",
+                                     command=lambda et=l["etiquette"]: self.masquer_partout(texte, None, et))
+                m.add_cascade(label="Masquer partout comme une donnée existante (même code)…", menu=sous)
             if self.session.analyses[self.doc].genre == "PDF":
                 m.add_separator()
                 m.add_command(label="Masquer seulement ici", command=lambda: self.masquer_ici(page, mots))
@@ -580,10 +592,11 @@ class Espace(tk.Frame):
         self.session.supprimer_zone(bande)
         self.apres_changement()
 
-    def masquer_partout(self, texte, type_):
-        n = self.session.masquer_partout(texte, type_)
+    def masquer_partout(self, texte, type_, comme=None):
+        n = self.session.masquer_partout(texte, type_, comme=comme)
         self.apres_changement()
-        self.statut(f"« {self._court(texte, 40)} » masqué à {n} endroit(s), dans tous les documents.")
+        code = f" sous le code {A.code_de(comme)}" if comme else ""
+        self.statut(f"« {self._court(texte, 40)} » masqué{code} à {n} endroit(s), dans tous les documents.")
 
     def masquer_ici(self, page, mots):
         self.session.masquer_ici(self.doc, page, mots)
@@ -730,12 +743,29 @@ class Espace(tk.Frame):
         if self.occupe:
             self.statut("Attendez la fin de l’analyse avant d’exporter.")
             return
+        from pathlib import Path
+        from tkinter import filedialog
+        r = self.app.reglages
+        premier = self.session.analyses[0].source.parent
+        precedent = r.get("dossier_export")
+        dossier = filedialog.askdirectory(
+            parent=self, mustexist=False,
+            title="Dossier où enregistrer les documents anonymisés (Annuler = ne pas exporter)",
+            initialdir=precedent if precedent and Path(precedent).is_dir() else str(premier))
+        if not dossier:
+            self.statut("Export annulé.")
+            return
+        r["dossier_export"] = dossier
+        try:
+            theme.enregistrer(r)
+        except OSError:
+            pass
         self.statut("Export en cours…")
-        self.app.travaux.put(("exporter_relecture", self.session, None))
+        self.app.travaux.put(("exporter_relecture", self.session, {"dossier": dossier}))
 
     def export_termine(self, produits):
         if produits:
-            self.statut(f"✓ {len(produits)} document(s) anonymisé(s) dans « {A.DOSSIER_RESULTATS} ». "
+            self.statut(f"✓ {len(produits)} document(s) anonymisé(s) dans « {produits[0].parent} ». "
                         "Vous pouvez continuer à corriger puis exporter de nouveau.")
 
     def tout_fermer(self, confirmer=True):

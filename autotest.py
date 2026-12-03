@@ -343,6 +343,41 @@ def autotest(args):
             note(f"ÉCHEC relecture Office : genres={genres}, encore lisible dans {fuites}, "
                  f"référence laissée visible={'2024-58741' in textes_m.get('.xlsx', '')}")
 
+        # --- code existant réutilisé, dossier d'export choisi, remise en clair d'un PDF caviardé avec la clé
+        dr = dossier / "aller_retour"
+        dr.mkdir()
+        rp = pymupdf.open(); pr = rp.new_page()
+        pr.insert_text((50, 80), "Bail avec Monsieur Paul VERNIER, domicilie a Lyon.", fontsize=11)
+        pr.insert_text((50, 102), "Le preneur, surnomme Polo, paiera le loyer.", fontsize=11)
+        rp.save(dr / "bail.pdf")
+        s5 = relecture.Session(anon, [dr / "bail.pdf"], journal=lambda t: None)
+        s5.analyser()
+        vernier = next((l for l in s5.table() if "VERNIER" in " ".join(l["valeurs"])), None)
+        n_polo = s5.masquer_partout("Polo", None, comme=vernier["etiquette"]) if vernier else 0
+        meme_code = any(l["etiquette"] == vernier["etiquette"] and "Polo" in l["valeurs"] for l in s5.table()) \
+            if vernier else False
+        choisi = dossier / "export choisi"
+        sortis5 = s5.exporter(anonymiser_nom=False, journal=lambda t: None, dossier_sortie=choisi)
+        s5.fermer()
+        cache = " ".join(pg.get_text() for pg in pymupdf.open(sortis5[0])) if sortis5 else ""
+        try:
+            clair, n_clair, _ = A.remettre_noms(sortis5[0], choisi / A.NOM_CLE, dossier_sortie=dossier / "retour")
+            dc = pymupdf.open(clair)
+            texte_clair = " ".join(pg.get_text() for pg in dc)
+            pages_clair = len(dc)
+            dc.close()
+        except Exception as e:  # noqa: BLE001
+            texte_clair, n_clair, pages_clair = f"erreur {e}", 0, 0
+        if (meme_code and n_polo == 1 and sortis5 and sortis5[0].parent == choisi and "Polo" not in cache
+                and "VERNIER" not in cache and "Paul VERNIER" in texte_clair and "Polo" in texte_clair
+                and pages_clair == 1):
+            note(f"OK     aller-retour : code existant réutilisé, dossier d’export choisi, PDF remis en clair "
+                 f"({n_clair} données)")
+        else:
+            ok = False
+            note(f"ÉCHEC aller-retour : même code={meme_code}, polo={n_polo}, "
+                 f"dossier={sortis5[0].parent if sortis5 else None}, clair={texte_clair[:120]!r}, pages={pages_clair}")
+
         # --- lecteur PDF : modifier le texte en gardant la police d'origine, scans, OCR, pages
         import edition_pdf as E
         dp = dossier / "lecteur_pdf"

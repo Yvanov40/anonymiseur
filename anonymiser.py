@@ -534,6 +534,26 @@ class Anonymiseur:
                     self.alias.setdefault(f"ORGANISATION|{mot.lower()}", base_etiquette(etiq))
         return etiq
 
+    def etiquette_comme(self, base, valeur):
+        """Rattache un texte à une donnée déjà masquée (« M. Dupont » = [PERSONNE_1]) : même numéro, avec une
+        lettre ([PERSONNE_1c]) pour pouvoir remettre exactement cette écriture-là ensuite."""
+        base = base_etiquette(base)
+        type_ = base.strip("[]").rsplit("_", 1)[0]
+        propre = re.sub(r"\s+", " ", valeur).strip()
+        cle = f"{type_}|{propre}"
+        if base_etiquette(self.table.get(cle, "")) == base:
+            return self.table[cle]
+        prises = {e for e in self.table.values() if base_etiquette(e) == base}
+        etiq = base
+        if base in prises or base in self.originaux:
+            for lettre in "bcdefghijklmnopqrstuvwxyz":
+                etiq = base[:-1] + lettre + "]"
+                if etiq not in prises and etiq not in self.originaux:
+                    break
+        self.table[cle] = etiq
+        self.originaux.setdefault(etiq, propre)
+        return etiq
+
     def detecter(self, texte):
         zones = []  # (debut, fin, type)
 
@@ -2022,11 +2042,15 @@ def lire_cle(chemin):
     donnees.setdefault("etiquettes", {})
     donnees.setdefault("alias", {})
     donnees.setdefault("onglets", {})
+    donnees.setdefault("caviardes", {})
     return donnees
 
 
-def ecrire_cle(chemin, anon):
-    etiquettes = lire_cle(chemin)["etiquettes"]
+def ecrire_cle(chemin, anon, caviardes=None):
+    """Écrit (complète) la clé. caviardes : {nom du PDF / de l'image produit: {"pages": n, "bandes": [...]}} —
+    position et valeur de chaque bande, pour pouvoir remettre en clair aussi les PDF et les images."""
+    ancienne = lire_cle(chemin)
+    etiquettes = ancienne["etiquettes"]
     for etiquette, valeur in anon.originaux.items():
         etiquettes.setdefault(etiquette, {"valeur": valeur, "code": code_de(etiquette)})
     donnees = {
@@ -2034,11 +2058,21 @@ def ecrire_cle(chemin, anon):
         "etiquettes": dict(sorted(etiquettes.items())),
         "table": anon.table,
         "alias": anon.alias,
-        "onglets": {**lire_cle(chemin).get("onglets", {}), **anon.onglets},
+        "onglets": {**ancienne.get("onglets", {}), **anon.onglets},
+        "caviardes": {**ancienne.get("caviardes", {}), **(caviardes or {})},
     }
     temporaire = Path(chemin).with_suffix(".tmp")
     temporaire.write_text(json.dumps(donnees, ensure_ascii=False, indent=1), encoding="utf-8")
     temporaire.replace(chemin)
+
+
+def est_cle(chemin):
+    """Vrai si le fichier JSON est une clé de pseudonymes de l'outil (quel que soit son nom)."""
+    try:
+        donnees = json.loads(Path(chemin).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(donnees, dict) and isinstance(donnees.get("etiquettes"), dict)
 
 
 def chercher_cle(document):
@@ -2090,9 +2124,10 @@ def remettre_noms(chemin, cle=None, dossier_sortie=None):
     donnees = lire_cle(cle)
     etiquettes = donnees["etiquettes"]
     ext = chemin.suffix.lower()
-    if ext in (".pdf",) + IMAGES:
-        raise ValueError(f"{chemin.name} : un PDF ou une image caviardé(e) ne peut pas être remis(e) en clair — "
-                         "les données y ont été réellement effacées. Utilisez l'original.")
+    caviarde = donnees.get("caviardes", {}).get(chemin.name)
+    if ext in (".pdf",) + IMAGES and not caviarde:
+        raise ValueError(f"{chemin.name} : ce PDF / cette image n'est pas dans la clé (caviardé avant la v30, ou "
+                         "renommé) : les données y ont été réellement effacées, utilisez l'original.")
     base = chemin.parent.parent if chemin.parent.name == DOSSIER_RESULTATS else chemin.parent
     dossier = Path(dossier_sortie) if dossier_sortie else base / DOSSIER_CLAIR
     dossier.mkdir(parents=True, exist_ok=True)
@@ -2116,6 +2151,10 @@ def remettre_noms(chemin, cle=None, dossier_sortie=None):
             sortie.write_text(texte, encoding="utf-8")
         elif ext in (".docx", ".xlsx", ".xlsm", ".pptx", ".pptm"):
             total = remettre_office(chemin, etiquettes, inconnues, sortie, donnees.get("onglets", {}))
+        elif ext == ".pdf":
+            total = remettre_pdf(chemin, caviarde, sortie)
+        elif ext in IMAGES:
+            total = remettre_image(chemin, caviarde, sortie)
         else:
             raise ValueError(f"{chemin.name} : format non pris en charge pour la remise en clair")
     finally:
@@ -2123,6 +2162,59 @@ def remettre_noms(chemin, cle=None, dossier_sortie=None):
             import shutil
             shutil.rmtree(temporaire.parent, ignore_errors=True)
     return sortie, total, inconnues
+
+
+def _taille_qui_tient(texte, largeur, hauteur, police="helv"):
+    import pymupdf
+    taille = max(4.0, hauteur * 0.78)
+    while taille > 4 and pymupdf.get_text_length(texte, fontname=police, fontsize=taille) > largeur:
+        taille -= 0.5
+    return taille
+
+
+def remettre_pdf(chemin, caviarde, sortie):
+    """PDF caviardé -> valeurs réécrites à la place des bandes (positions gardées dans la clé à l'export)."""
+    import pymupdf
+    doc = pymupdf.open(str(chemin))
+    pages = caviarde.get("pages") or len(doc)
+    while len(doc) > pages:  # page de légende des codes ajoutée à la fin
+        doc.delete_page(len(doc) - 1)
+    n = 0
+    for page_n, x0, y0, x1, y1, valeur in caviarde.get("bandes", []):
+        if page_n >= len(doc):
+            continue
+        page = doc[page_n]
+        r = pymupdf.Rect(x0, y0, x1, y1)
+        page.draw_rect(r + (-0.6, -0.6, 0.6, 0.6), color=None, fill=(1, 1, 1), overlay=True)
+        texte = " ".join(valeur.split())
+        taille = _taille_qui_tient(texte, max(r.width, 1) * 1.15, r.height)
+        page.insert_text((r.x0, r.y1 - (r.height - taille) / 2 - taille * 0.18), texte, fontsize=taille,
+                         fontname="helv", color=(0, 0, 0))
+        n += 1
+    doc.save(str(sortie), garbage=3, deflate=True)
+    doc.close()
+    return n
+
+
+def remettre_image(chemin, caviarde, sortie):
+    """Image caviardée -> valeurs réécrites à la place des bandes (en pixels de l'image)."""
+    from PIL import Image, ImageDraw
+    n = 0
+    with Image.open(chemin) as img:
+        image = img.convert("RGB")
+    dessin = ImageDraw.Draw(image)
+    for _page, x0, y0, x1, y1, valeur in caviarde.get("bandes", []):
+        dessin.rectangle((x0 - 2, y0 - 2, x1 + 2, y1 + 2), fill=(255, 255, 255))
+        hauteur = max(8, int((y1 - y0) * 0.8))
+        police = _police(hauteur)
+        texte = " ".join(valeur.split())
+        while hauteur > 8 and dessin.textlength(texte, font=police) > (x1 - x0) * 1.15:
+            hauteur -= 1
+            police = _police(hauteur)
+        dessin.text((x0, y0 + (y1 - y0 - hauteur) / 2), texte, fill=(0, 0, 0), font=police)
+        n += 1
+    image.save(sortie)
+    return n
 
 
 def remettre_office(chemin, etiquettes, inconnues, sortie, onglets=None):

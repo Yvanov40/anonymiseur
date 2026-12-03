@@ -290,9 +290,9 @@ class Application:
     def choisir_remise(self):
         """Remettre les vrais noms dans des documents anonymisés (avec la clé de pseudonymes)."""
         fichiers = filedialog.askopenfilenames(
-            title="Documents anonymisés où remettre les vrais noms",
-            filetypes=[("Word, Excel, PowerPoint, texte", "*.docx *.xlsx *.xlsm *.pptx *.pptm *.txt *.md *.csv"),
-                       ("Tous les fichiers", "*.*")])
+            title="Documents anonymisés ET leur clé de pseudonymes (.json) — sélectionnez tout ensemble",
+            filetypes=[("Documents anonymisés et clé", "*.pdf *.docx *.xlsx *.xlsm *.pptx *.pptm *.txt *.md *.csv "
+                        "*.json *.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp"), ("Tous les fichiers", "*.*")])
         if fichiers:
             self.ajouter_remise(fichiers)
 
@@ -468,20 +468,28 @@ class Application:
 
     def ajouter_remise(self, chemins):
         """Mode « Remettre les vrais noms » : chaque document est associé à sa clé de pseudonymes."""
-        from anonymiser import NOM_CLE, DOSSIER_CLAIR, chercher_cle
-        extensions = {".txt", ".md", ".csv", ".docx", ".xlsx", ".xlsm", ".pptx", ".pptm", ".doc", ".xls", ".ppt"}
+        from anonymiser import NOM_CLE, DOSSIER_CLAIR, IMAGES, chercher_cle, est_cle
+        extensions = {".txt", ".md", ".csv", ".docx", ".xlsx", ".xlsm", ".pptx", ".pptm", ".doc", ".xls", ".ppt",
+                      ".pdf", *IMAGES}
         travaux = []
+        donnees = [f for c in map(Path, chemins) for f in (sorted(c.rglob("*")) if c.is_dir() else [c])]
+        # Clé donnée avec les fichiers (sélectionnée ou déposée en même temps) : utilisée pour tous
+        cles = [f for f in donnees if f.suffix.lower() == ".json" and f.is_file() and est_cle(f)]
+        if cles:
+            self.cle_memo = cles[0]
+            if len(cles) > 1:
+                self.ecrire(f"⚠ Plusieurs clés données : « {cles[0].name} » ({cles[0].parent}) est utilisée.")
         for c in map(Path, chemins):
             candidats = sorted(c.rglob("*")) if c.is_dir() else [c]
             for f in candidats:
-                if not f.is_file() or f.name == NOM_CLE or DOSSIER_CLAIR in f.parts or f.stem.endswith("_clair"):
+                if (not f.is_file() or f.name == NOM_CLE or f.suffix.lower() == ".json" or DOSSIER_CLAIR in f.parts
+                        or f.stem.endswith("_clair")):
                     continue
                 if f.suffix.lower() not in extensions:
                     if not c.is_dir():
-                        self.ecrire(f"✗ {f.name} : impossible de remettre les noms dans ce format "
-                                    "(un PDF caviardé a été réellement effacé : utilisez l’original).")
+                        self.ecrire(f"✗ {f.name} : impossible de remettre les noms dans ce format.")
                     continue
-                cle = chercher_cle(f) or self.cle_memo
+                cle = cles[0] if cles else (chercher_cle(f) or self.cle_memo)
                 if cle is None:
                     choix = filedialog.askopenfilename(
                         title=f"Clé de pseudonymes pour « {f.name} »", initialdir=str(f.parent),
@@ -558,7 +566,8 @@ class Application:
                 session = fichiers
                 try:
                     produits = session.exporter(anonymiser_nom=not self.garder_nom.get(),
-                                                journal=lambda t: self.file.put(("journal", t)))
+                                                journal=lambda t: self.file.put(("journal", t)),
+                                                dossier_sortie=(options or {}).get("dossier"))
                     for produit in produits:
                         self.file.put(("dossier", produit.parent))
                         self.file.put(("resultat", produit))
