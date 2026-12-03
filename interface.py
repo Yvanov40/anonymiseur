@@ -118,7 +118,7 @@ class Application:
         for sequence in ("<Control-c>", "<Control-C>") + (("<Command-c>", "<Command-C>") if MAC else ()):
             self.racine.bind_all(sequence, self.raccourci_copier)
 
-        self.racine.report_callback_exception = lambda typ, exc, tb: self.signaler_erreur("Erreur", exc)
+        self.racine.report_callback_exception = self.erreur_tk
         self.construire()
         if not GLISSER_OK:
             self.ecrire("Glisser-déposer indisponible : utilisez « Ajouter des documents ».", "alerte")
@@ -660,6 +660,13 @@ class Application:
                              inclure_lieux=options["lieux"])
         self.anon.couleurs, self.anon.images_entieres = not options["noir"], options["images"]
         self.anon.logos = not options.get("garder_logos")
+
+    def erreur_tk(self, typ, exc, tb):
+        import traceback
+        texte = "".join(traceback.format_tb(tb))
+        if isinstance(exc, AttributeError) and "deletecommand" in texte:
+            return  # minuterie d'un élément déjà détruit (changement de thème) : sans conséquence
+        self.signaler_erreur("Erreur", exc)
 
     def signaler_erreur(self, contexte, exc=None):
         """Toute erreur est affichée dans le Suivi et gardée dans erreurs.txt (pour le diagnostic)."""

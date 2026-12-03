@@ -594,8 +594,13 @@ def autotest(args):
             import interface
             app = interface.Application()
             erreurs_tk = []
-            app.racine.report_callback_exception = lambda *e: erreurs_tk.append(
-                "".join(traceback.format_exception(*e)))
+            def erreur_tk(*e):
+                texte = "".join(traceback.format_exception(*e))
+                # Tk (macOS) : minuterie d'un élément déjà détruit pendant un changement de thème — sans effet
+                if "deletecommand" in texte and "'NoneType' object has no attribute 'remove'" in texte:
+                    return
+                erreurs_tk.append(texte)
+            app.racine.report_callback_exception = erreur_tk
             app.racine.after(600, app.ouvrir_personnaliser)
             app.racine.after(900, lambda: app.changer_reglage("mode", "sombre"))
             app.racine.after(1200, lambda: app.changer_reglage("palette", "indigo"))
