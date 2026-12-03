@@ -74,8 +74,11 @@ repliable avec ses pages (case **Tout replier**, ✕ pour fermer). Zoom, recherc
 - Page numérique : le texte est réécrit avec la police **intégrée au PDF**, même taille et même couleur ; si elle
   ne contient pas un caractère (polices « sous-ensemble »), la même police installée sur l'ordinateur est
   utilisée (Calibri, Arial, Times… ou leur équivalent libre), sinon une police standard de même style.
-- Page scannée : la ligne est lue par OCR, effacée avec la couleur du fond et réécrite dans la police de
-  l'ordinateur **la plus ressemblante** (largeur, épaisseur du trait, forme des lettres), même taille, même encre.
+- Page scannée : la ligne est lue par OCR et effacée avec la couleur du fond, puis réécrite **avec les lettres
+  mêmes de la page** : chaque lettre du scan est découpée (OCR lettre par lettre, silhouette vérifiée) et
+  recopiée avec son encre, son grain et ses défauts — un document en mauvais état reste en mauvais état. Les
+  lettres absentes de la page sont dessinées dans la police de l'ordinateur **la plus ressemblante** (taille des
+  minuscules et des majuscules mesurée sur la page, bord adouci comme l'encre scannée).
 
 ## Personnaliser et mettre à jour
 

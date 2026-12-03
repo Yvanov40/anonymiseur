@@ -9,7 +9,6 @@ Modifier un texte en gardant la police d'origine :
     dessiné dans la police de l'ordinateur qui ressemble le plus à l'original (formes des lettres comparées),
     à la même taille et avec la même couleur d'encre.
 """
-import io
 import os
 import re
 from pathlib import Path
@@ -111,13 +110,15 @@ class DocumentPDF:
         self.modifie = False
         self.ocr = {}  # n° de page -> [Ligne] lues par OCR (pages scannées)
         self._scans, self._lignes = {}, {}  # mémoires (la souris interroge souvent la même page)
+        self._banques = {}  # n° de page -> lettres découpées dans le scan (pour les recopier)
 
     def oublier(self, n=None):
         """Les mémoires de la page n (ou de tout le document) ne sont plus valables."""
         if n is None:
-            self._scans.clear(); self._lignes.clear(); self.ocr.clear()  # noqa: E702
+            self._scans.clear(); self._lignes.clear(); self.ocr.clear(); self._banques.clear()  # noqa: E702
         else:
             self._scans.pop(n, None); self._lignes.pop(n, None); self.ocr.pop(n, None)  # noqa: E702
+            self._banques.pop(n, None)
 
     def __len__(self):
         return len(self.doc)
@@ -244,7 +245,11 @@ class DocumentPDF:
         """Page scannée : l'image de la page est modifiée (effacement + nouveau texte dessiné)."""
         from PIL import Image, ImageDraw, ImageFont
         page = self.doc[ligne.page]
-        images = sorted(page.get_image_info(xrefs=True), key=lambda i: -pymupdf.Rect(i["bbox"]).get_area())
+        # la plus grande image ; à surface égale, la dernière dessinée (une image déjà remplacée laisse l'ancienne,
+        # vidée, dans la page)
+        infos = page.get_image_info(xrefs=True)
+        images = [i for _k, i in sorted(enumerate(infos), key=lambda e: (-round(pymupdf.Rect(e[1]["bbox"]).get_area()),
+                                                                             -e[0]))]
         if not images or not images[0].get("xref"):
             raise ValueError("image de la page introuvable")
         info = images[0]
@@ -261,9 +266,20 @@ class DocumentPDF:
         morceau = image.crop(boite)
         fond, encre = couleurs_fond_encre(morceau)
         police_fichier, explication = police_ressemblante(morceau, ligne.texte, encre)
+        # D'abord : recopier les vraies lettres de la page (même usure, mêmes défauts que le texte voisin)
+        banque = self._banques.get(ligne.page)
+        if banque is None:
+            try:
+                banque = self._banques[ligne.page] = BanqueGlyphes(image)
+            except Exception:  # noqa: BLE001 — OCR des lettres impossible : police seule
+                banque = None
+        recopie = banque.composer(image, boite, nouveau, fond, encre, police_fichier) if banque else None
         dessin = ImageDraw.Draw(image)
-        dessin.rectangle(boite, fill=fond)
-        if nouveau.strip():
+        if recopie is not None:
+            explication = recopie
+        else:
+            dessin.rectangle(boite, fill=fond)
+        if recopie is None and nouveau.strip():
             hauteur = boite[3] - boite[1] - 4
             taille = ajuster_taille(police_fichier, ligne.texte, hauteur)
             police = ImageFont.truetype(str(police_fichier), taille) if police_fichier else \
@@ -271,9 +287,13 @@ class DocumentPDF:
             gauche, haut, _, bas = police.getbbox(ligne.texte or "Ag")
             dessin.text((boite[0] + 2 - gauche, boite[1] + 2 - haut + (hauteur - (bas - haut)) // 2), nouveau,
                         font=police, fill=encre)
-        tampon = io.BytesIO()
-        image.save(tampon, "PNG")
-        page.replace_image(xref, stream=tampon.getvalue())
+        # l'image est réécrite à sa place (même xref) : modifications successives et ordre d'affichage gardés
+        rgb = image.convert("RGB")
+        self.doc.update_stream(xref, rgb.tobytes(), compress=True)
+        for cle, valeur in (("Width", str(rgb.width)), ("Height", str(rgb.height)), ("ColorSpace", "/DeviceRGB"),
+                            ("BitsPerComponent", "8"), ("Filter", "/FlateDecode"), ("DecodeParms", "null"),
+                            ("Decode", "null"), ("SMask", "null"), ("Mask", "null"), ("ImageMask", "null")):
+            self.doc.xref_set_key(xref, cle, valeur)
         self.ocr.pop(ligne.page, None)  # relecture OCR de la page à la prochaine demande
         self.modifie = True
         return explication
@@ -700,3 +720,191 @@ def police_ressemblante(morceau, texte, encre=(0, 0, 0)):
         if score_min is None or score < score_min:
             meilleure, score_min = f, score
     return meilleure, f"police la plus ressemblante de l’ordinateur : « {Path(meilleure).stem} »"
+
+
+# ------------------------------------------------------------------ lettres recopiées d'un scan
+
+DESCENDANTES = set("gjpqyç,;")
+PETITES = set("acemnorsuvwxz")
+
+
+class BanqueGlyphes:
+    """Les lettres d'une page scannée, découpées une à une (OCR caractère par caractère) avec leur position par
+    rapport à la ligne d'écriture, pour réécrire un texte avec les lettres mêmes du document : même encre, même
+    usure, mêmes défauts. Les lettres absentes de la page sont dessinées dans la police la plus ressemblante."""
+
+    def __init__(self, image):
+        import statistics
+        import anonymiser as A
+        pt, langue = A.tesseract()
+        gris = image.convert("L")
+        h_img = gris.height
+        boites = []
+        for ligne in pt.image_to_boxes(gris, lang=langue, config="--psm 3").splitlines():
+            morceaux = ligne.split(" ")
+            if len(morceaux) >= 5 and morceaux[0].strip():
+                c = morceaux[0]
+                x0, y0, x1, y1 = (int(v) for v in morceaux[1:5])
+                boites.append((c, x0, h_img - y1, x1, h_img - y0))
+        donnees = pt.image_to_data(gris, lang=langue, config="--psm 3", output_type=pt.Output.DICT)
+        self.lignes = []  # {rect, base, xh, ecart, espace}
+        self._valides = {}
+        self.glyphes = {}  # lettre -> [(image, haut, bas, largeur, n° de ligne)] (haut/bas : par rapport à la base)
+        par_ligne = {}
+        for i, mot in enumerate(donnees["text"]):
+            if mot.strip():
+                cle = (donnees["block_num"][i], donnees["par_num"][i], donnees["line_num"][i])
+                x, y, w, h = donnees["left"][i], donnees["top"][i], donnees["width"][i], donnees["height"][i]
+                par_ligne.setdefault(cle, []).append((x, y, x + w, y + h, mot.strip()))
+        for mots in par_ligne.values():
+            lettres_ligne, ecarts = [], []
+            for x0, y0, x1, y1, mot in mots:
+                dedans = [b for b in boites if x0 - 2 <= (b[1] + b[3]) / 2 <= x1 + 2 and y0 - 4 <= (b[2] + b[4]) / 2 <= y1 + 4]
+                dedans.sort(key=lambda b: b[1])
+                if "".join(b[0] for b in dedans) != mot:
+                    continue  # découpage incertain : mot ignoré
+                lettres_ligne += dedans
+                ecarts += [b[1] - a[3] for a, b in zip(dedans, dedans[1:])]
+            if len(lettres_ligne) < 3:
+                continue
+            bas = [b[4] for b in lettres_ligne if b[0] not in DESCENDANTES and b[0].isalnum()]
+            petites = [b[4] - b[2] for b in lettres_ligne if b[0] in PETITES]
+            if not bas:
+                continue
+            base = statistics.median(bas)
+            hauteurs = [b[4] - b[2] for b in lettres_ligne if b[0].isalnum()]
+            xh = statistics.median(petites) if petites else statistics.median(hauteurs) * 0.68
+            mots_tries = sorted(mots)
+            espaces = [b[0] - a[2] for a, b in zip(mots_tries, mots_tries[1:]) if b[0] > a[2]]
+            rect = (min(m[0] for m in mots), min(m[1] for m in mots), max(m[2] for m in mots), max(m[3] for m in mots))
+            numero = len(self.lignes)
+            capitales = [b[4] - b[2] for b in lettres_ligne if (b[0].isupper() or b[0].isdigit()) and b[0] not in "QJ"]
+            self.lignes.append({"rect": rect, "base": base, "xh": max(xh, 3),
+                                "cap": statistics.median(capitales) if capitales else None,
+                                "ecart": statistics.median(ecarts) if ecarts else max(1, xh * 0.12),
+                                "espace": statistics.median(espaces) if espaces else xh * 0.7})
+            for c, x0, y0, x1, y1 in lettres_ligne:
+                if x1 - x0 < 1 or y1 - y0 < 1:
+                    continue
+                crop = image.crop((x0 - 1, y0 - 1, x1 + 1, y1 + 1)).convert("RGB")
+                self.glyphes.setdefault(c, []).append((crop, y0 - 1 - base, y1 + 1 - base, x1 - x0, numero))
+
+    @staticmethod
+    def forme(gris):
+        """Silhouette d'une lettre (encre seule, 10 × 14 cases), pour comparer deux lettres."""
+        from PIL import Image
+        mini, maxi = gris.getextrema()
+        if maxi - mini < 25:
+            return None
+        seuil = (mini + maxi) / 2
+        noir = gris.point(lambda v: 255 if v < seuil else 0)
+        boite = noir.getbbox()
+        if not boite:
+            return None
+        return [1 if v > 127 else 0 for v in noir.crop(boite).resize((10, 14), Image.BILINEAR).getdata()]
+
+    def valides(self, c, police):
+        """Lettres découpées vraiment fidèles à « c » : on écarte les découpages ratés de l'OCR (morceau d'une
+        autre lettre, deux lettres collées) en comparant leur silhouette à la lettre dessinée dans la police."""
+        if c in self._valides:
+            return self._valides[c]
+        from PIL import Image, ImageDraw
+        candidats = self.glyphes.get(c, [])
+        if not candidats or police is None:
+            self._valides[c] = candidats
+            return candidats
+        b = police.getbbox(c)
+        modele = Image.new("L", (max(1, b[2] - b[0]) + 4, max(1, b[3] - b[1]) + 4), 255)
+        ImageDraw.Draw(modele).text((2 - b[0], 2 - b[1]), c, font=police, fill=0)
+        reference = self.forme(modele)
+        bx = police.getbbox("x")
+        ratio_ref = (b[2] - b[0]) / max(1, bx[3] - bx[1])
+        notes = []
+        for g in candidats:
+            silhouette = self.forme(g[0].convert("L"))
+            if silhouette is None or reference is None:
+                continue
+            ratio = g[3] / max(1, self.lignes[g[4]]["xh"])
+            if not 0.55 < ratio / max(ratio_ref, 0.05) < 1.8:
+                continue
+            accord = sum(a == b for a, b in zip(silhouette, reference)) / len(reference)
+            notes.append((accord, g))
+        meilleur = max((n for n, _ in notes), default=0)
+        garde = [g for n, g in notes if n >= max(0.70, meilleur - 0.08)]
+        self._valides[c] = garde
+        return garde
+
+    def ligne_de(self, boite):
+        meilleure, recouvrement = None, 0
+        for ligne in self.lignes:
+            x0, y0, x1, y1 = ligne["rect"]
+            dx = min(x1, boite[2]) - max(x0, boite[0])
+            dy = min(y1, boite[3]) - max(y0, boite[1])
+            if dx > 0 and dy > 0 and dx * dy > recouvrement:
+                meilleure, recouvrement = ligne, dx * dy
+        return meilleure
+
+    def composer(self, image, boite, texte, fond, encre, police_fichier):
+        """Efface la ligne et réécrit « texte » avec les lettres de la page. Renvoie l'explication, ou None si la
+        ligne n'a pas pu être mesurée (on revient alors à la police)."""
+        import random
+        from PIL import Image, ImageDraw, ImageFont
+        cible = self.ligne_de(boite)
+        if cible is None or not self.glyphes:
+            return None
+        rang = self.lignes.index(cible)
+        hasard = random.Random(texte)
+        lum_fond = sum(fond) / 3
+        lum_encre = min(sum(encre) / 3, lum_fond - 30)
+        ImageDraw.Draw(image).rectangle(boite, fill=fond)
+        x = boite[0] + 2
+        recopiees, dessinees = 0, []
+        def police_a(hauteur, modele):  # police de secours à la taille de l'écriture de la ligne
+            taille = 6
+            while taille < 400:
+                p = ImageFont.truetype(str(police_fichier), taille) if police_fichier else \
+                    ImageFont.load_default(size=taille)
+                b = p.getbbox(modele)
+                if b[3] - b[1] >= hauteur:
+                    return p
+                taille += 1
+            return p
+        police = police_a(cible["xh"], "x")
+        caps = [l["cap"] * cible["xh"] / l["xh"] for l in self.lignes if l.get("cap")]
+        police_maj = police_a(sorted(caps)[len(caps) // 2], "H") if caps else police
+        for c in texte:
+            if c == " ":
+                x += cible["espace"]
+                continue
+            candidats = self.valides(c, police)
+            if candidats:
+                memes = [g for g in candidats if g[4] == rang] or candidats
+                crop, haut, bas, largeur, num = hasard.choice(memes)
+                k = cible["xh"] / self.lignes[num]["xh"]
+                if abs(k - 1) > 0.04:
+                    crop = crop.resize((max(1, round(crop.width * k)), max(1, round(crop.height * k))), Image.LANCZOS)
+                    haut, largeur = haut * k, largeur * k
+                gris = crop.convert("L")
+                # opacité = noirceur du pixel : l'usure, les manques et le grain de l'encre sont gardés
+                masque = gris.point(lambda v: max(0, min(255, int(2.2 * (lum_fond - v) * 255
+                                                                   / max(1, lum_fond - lum_encre)))))
+                image.paste(crop, (round(x - 1), round(cible["base"] + haut)), masque)
+                x += largeur + cible["ecart"]
+                recopiees += 1
+            else:
+                from PIL import ImageFilter
+                p = police_maj if (c.isupper() or c.isdigit()) else police
+                g = p.getbbox(c, anchor="ls")
+                calque = Image.new("L", (g[2] - g[0] + 6, g[3] - g[1] + 6), 0)
+                ImageDraw.Draw(calque).text((3 - g[0], 3 - g[1]), c, font=p, fill=255, anchor="ls")
+                calque = calque.filter(ImageFilter.GaussianBlur(0.6))  # bord doux comme l'encre scannée
+                image.paste(Image.new("RGB", calque.size, encre), (round(x + g[0] - 3), round(cible["base"] + g[1] - 3)),
+                            calque)
+                x += (g[2] - g[0]) + cible["ecart"]
+                dessinees.append(c)
+        total = recopiees + len(dessinees)
+        if dessinees:
+            manquantes = "".join(dict.fromkeys(dessinees))
+            return (f"{recopiees}/{total} lettres recopiées du document (même usure) ; absentes de la page, "
+                    f"dessinées dans la police la plus ressemblante : {manquantes}")
+        return f"{recopiees}/{total} lettres recopiées du document (même encre, même usure)"
