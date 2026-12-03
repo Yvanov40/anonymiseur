@@ -62,6 +62,13 @@ repliable avec ses pages (case **Tout replier**, ✕ pour fermer). Zoom, recherc
 - **✂ Fractionner** : cliquer à la hauteur voulue pour **couper la page en deux** pages, ou **ouvrir un espace**
   de 2, 5 ou 10 cm (la page s'allonge) pour écrire au milieu. Aussi au clic droit sur une page.
 - **OCR : rendre cherchable** ajoute le texte lu sous les pages scannées (sélection, copie et recherche).
+- **☑ Formulaire, comme dans Excel** : dessinez une case (ou cliquez) et choisissez **case à cocher** (= VRAI /
+  FAUX), **cellule** (texte ou nombre) ou **cellule formule**. Chaque case a un nom (C1, C2…, renommable : les
+  formules suivent) utilisable dans des formules à la française : `=SI(C1=0;SOMME(C2;C3);0)`, `=C2*C3`,
+  `=SOMME(C1:C4)`, `=SI(ET(C1;C4>100);"Oui";"Non")`, `=ARRONDI(C2/3;1)&" €"`. Fonctions : SI, SOMME, PRODUIT,
+  MOYENNE, MIN, MAX, ET, OU, NON, ABS, ARRONDI, ESTVIDE, CONCAT (noms anglais acceptés). Le calcul se fait dans
+  l'Anonymiseur **et** dans Acrobat ou tout lecteur qui calcule les formulaires (la formule y est traduite).
+  En mode Lire : clic sur une case pour la cocher, sur une cellule pour la remplir.
 
 **Modifier le texte** (police d'origine conservée) : survolez une ligne et cliquez.
 - Page numérique : le texte est réécrit avec la police **intégrée au PDF**, même taille et même couleur ; si elle
@@ -122,6 +129,7 @@ Les branches `claude/**` sont fabriquées et testées de la même façon, sans p
 | `comptable.py` | Vocabulaire du plan comptable général (bilans, liasses) : jamais pris pour des noms |
 | `edition_pdf.py` | Lecteur PDF : modification du texte (police d'origine), OCR, pages |
 | `lecteur_pdf.py` | Onglet « Lecteur PDF » |
+| `formulaires.py` | Formules façon Excel des formulaires PDF (calcul et traduction en JavaScript PDF) |
 | `relecture.py` | Relecture de plusieurs PDF : bandes, table commune, ajouts à la main, export |
 | `lecteur.py` | Fenêtre de relecture (pages, bandes en direct, table de correspondance) |
 | `metadonnees.py` | Nettoyage des métadonnées et zones cachées des fichiers Office, balayage final |

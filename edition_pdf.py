@@ -365,6 +365,152 @@ class DocumentPDF:
             raise ValueError("choisissez un endroit dans la page")
         self._morceaux(n, [(0, 0, (0, y)), (0, y + hauteur, (y, h))], [h + hauteur])
 
+    # ---------------------------------------------------------------- formulaire façon Excel
+
+    def _widgets(self):
+        for page in self.doc:
+            for w in page.widgets() or []:
+                yield page.number, w
+
+    def champs(self, n=None):
+        """Cellules du formulaire : [{nom, page, rect, genre (case|cellule|formule), valeur, formule}]."""
+        liste = []
+        for page, w in self._widgets():
+            if n is not None and page != n:
+                continue
+            if w.field_type == pymupdf.PDF_WIDGET_TYPE_CHECKBOX:
+                genre, valeur = "case", w.field_value not in (False, "Off", "", None)
+            elif w.field_type == pymupdf.PDF_WIDGET_TYPE_TEXT:
+                formule = (w.field_label or "").strip()
+                genre = "formule" if formule.startswith("=") else "cellule"
+                valeur = w.field_value or ""
+            else:
+                continue
+            liste.append({"nom": w.field_name, "page": page, "rect": pymupdf.Rect(w.rect), "genre": genre,
+                          "valeur": valeur, "formule": (w.field_label or "") if genre == "formule" else ""})
+        return liste
+
+    def nom_libre(self):
+        import re
+        pris = {c["nom"].upper() for c in self.champs()}
+        numeros = [int(m.group(1)) for nom in pris if (m := re.fullmatch(r"C(\d+)", nom))]
+        k = max(numeros, default=0) + 1
+        while f"C{k}" in pris:
+            k += 1
+        return f"C{k}"
+
+    def ajouter_champ(self, n, rect, genre, nom=None, formule=None):
+        """Crée une case à cocher, une cellule (texte ou nombre) ou une cellule formule. Renvoie son nom."""
+        import formulaires as F
+        nom = (nom or self.nom_libre()).strip()
+        if not nom or any(c["nom"].upper() == nom.upper() for c in self.champs()):
+            raise ValueError(f"le nom « {nom} » est déjà pris")
+        if genre == "formule":
+            F.lire_formule(formule or "")  # erreur de syntaxe : signalée tout de suite
+        w = pymupdf.Widget()
+        w.field_name = nom
+        w.rect = pymupdf.Rect(rect)
+        w.border_color = (0.55, 0.6, 0.7)
+        w.border_width = 0.8
+        if genre == "case":
+            w.field_type = pymupdf.PDF_WIDGET_TYPE_CHECKBOX
+            w.field_value = False
+        else:
+            w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            w.text_fontsize = 0  # taille automatique
+            w.text_font = "Helv"
+            if genre == "formule":
+                w.field_label = formule if formule.strip().startswith("=") else "=" + formule.strip()
+                w.field_flags |= pymupdf.PDF_FIELD_IS_READ_ONLY
+                w.fill_color = (0.93, 0.95, 1.0)
+        self.doc[n].add_widget(w)
+        self.modifie = True
+        self.recalculer()
+        return nom
+
+    def _champ_xref(self, w):
+        """xref du champ (le parent /T quand le widget n'en est que l'apparence)."""
+        genre, valeur = self.doc.xref_get_key(w.xref, "Parent")
+        return int(valeur.split()[0]) if genre == "xref" else w.xref
+
+    def _widget(self, nom):
+        for page in self.doc:
+            for w in page.widgets() or []:
+                if w.field_name.upper() == nom.upper():
+                    return page, w
+        raise KeyError(nom)
+
+    def changer_valeur(self, nom, valeur):
+        """Valeur tapée dans une cellule, ou case cochée (True / False) ; les formules sont recalculées."""
+        _page, w = self._widget(nom)
+        w.field_value = bool(valeur) if w.field_type == pymupdf.PDF_WIDGET_TYPE_CHECKBOX else str(valeur)
+        w.update()
+        self.modifie = True
+        return self.recalculer()
+
+    def modifier_champ(self, nom, nouveau_nom=None, formule=None):
+        import re
+        import formulaires as F
+        _page, w = self._widget(nom)
+        if formule is not None:
+            F.lire_formule(formule)
+            w.field_label = formule if formule.strip().startswith("=") else "=" + formule.strip()
+        if nouveau_nom and nouveau_nom != nom:
+            if any(c["nom"].upper() == nouveau_nom.upper() for c in self.champs()):
+                raise ValueError(f"le nom « {nouveau_nom} » est déjà pris")
+            self.doc.xref_set_key(self._champ_xref(w), "T", pymupdf.get_pdf_str(nouveau_nom))
+            motif = re.compile(rf"(?<![\w.]){re.escape(nom)}(?![\w(])", re.I)  # formules qui l'utilisent
+            for _p, autre in self._widgets():
+                if (autre.field_label or "").startswith("=") and autre.xref != w.xref:
+                    self.doc.xref_set_key(self._champ_xref(autre), "TU",
+                                          pymupdf.get_pdf_str(motif.sub(nouveau_nom, autre.field_label)))
+        if formule is not None:
+            self.doc.xref_set_key(self._champ_xref(w), "TU", pymupdf.get_pdf_str(w.field_label))
+        self.modifie = True
+        return self.recalculer()
+
+    def supprimer_champ(self, nom):
+        page, w = self._widget(nom)
+        page.delete_widget(w)
+        self.modifie = True
+        return self.recalculer()
+
+    def recalculer(self):
+        """Calcule les formules, écrit les résultats dans les cellules, met à jour les scripts de calcul PDF
+        (pour Acrobat…) et leur ordre. Renvoie {nom: résultat affiché}."""
+        import formulaires as F
+        champs = self.champs()
+        if not champs:
+            return {}
+        cellules = {c["nom"]: {"genre": "formule" if c["genre"] == "formule" else c["genre"],
+                               "valeur": c["valeur"], "formule": c["formule"]} for c in champs}
+        classeur = F.Classeur(cellules)
+        resultats = classeur.calculer()
+        noms = list(cellules)
+        xrefs = {}
+        for _p, w in self._widgets():
+            if w.field_name in resultats:
+                try:
+                    script = F.script_calcul(w.field_label, noms)
+                except F.ErreurFormule:
+                    script = f'event.value="{F.ERREUR}";'
+                w.field_value = resultats[w.field_name]
+                w.update()
+                champ = self._champ_xref(w)
+                # script de calcul écrit directement (PyMuPDF ne le réécrit pas toujours à la mise à jour)
+                self.doc.xref_set_key(champ, "AA", f"<</C<</S/JavaScript/JS {pymupdf.get_pdf_str(script)}>>>>")
+                xrefs[w.field_name] = champ
+        ordre = [xrefs[n] for n in classeur.ordre() if n in xrefs] + \
+            [x for n, x in xrefs.items() if n not in classeur.ordre()]
+        catalogue = self.doc.pdf_catalog()
+        genre, valeur = self.doc.xref_get_key(catalogue, "AcroForm")
+        if ordre and genre == "xref":
+            self.doc.xref_set_key(int(valeur.split()[0]), "CO", "[" + " ".join(f"{x} 0 R" for x in ordre) + "]")
+        elif ordre and genre == "dict":
+            self.doc.xref_set_key(catalogue, "AcroForm/CO", "[" + " ".join(f"{x} 0 R" for x in ordre) + "]")
+        self.erreurs_formules = classeur.erreurs
+        return resultats
+
     # ---------------------------------------------------------------- commentaires
 
     def annotations(self, n):

@@ -452,6 +452,34 @@ def autotest(args):
             except Exception:  # noqa: BLE001
                 ok = False
                 note("ÉCHEC lecteur PDF (organiser) :\n" + traceback.format_exc())
+            # formulaire façon Excel : cases nommées, VRAI/FAUX, formules SI/SOMME, renommage, script PDF
+            try:
+                ef = E.DocumentPDF(dp / "numerique.pdf")
+                ef.ajouter_champ(0, (60, 160, 73, 173), "case")
+                ef.ajouter_champ(0, (80, 160, 180, 176), "cellule")
+                ef.ajouter_champ(0, (80, 180, 180, 196), "cellule")
+                ef.ajouter_champ(1, (80, 200, 180, 216), "formule", formule="=si(C1=0;SOMME(C2;C3): 0)")
+                ef.ajouter_champ(1, (80, 220, 180, 236), "formule", formule='=SI(ET(NON(C1);C4>100);"Oui";"Non")')
+                ef.changer_valeur("C2", "1 250,5")
+                r1 = ef.changer_valeur("C3", "3")
+                ef.modifier_champ("C2", nouveau_nom="Loyer")
+                r2 = ef.changer_valeur("C1", True)
+                ef.enregistrer(dp / "formulaire.pdf")
+                ef.fermer()
+                rf = pymupdf.open(dp / "formulaire.pdf")
+                valeurs = {w.field_name: (w.field_value, w.field_label) for pg in rf for w in pg.widgets()}
+                scripts = sum("JavaScript" in rf.xref_object(x) for x in range(1, rf.xref_length()))
+                rf.close()
+                if (r1 == {"C4": "1253,5", "C5": "Oui"} and r2 == {"C4": "0", "C5": "Non"}
+                        and "Loyer" in valeurs and "Loyer" in valeurs["C4"][1] and scripts >= 2):
+                    note("OK     formulaire façon Excel (case VRAI/FAUX, cellules nommées, =SI(C1=0;SOMME(C2;C3);0), "
+                         "renommage suivi par les formules, calcul aussi dans Acrobat)")
+                else:
+                    ok = False
+                    note(f"ÉCHEC formulaire : {r1} {r2} {valeurs} scripts={scripts}")
+            except Exception:  # noqa: BLE001
+                ok = False
+                note("ÉCHEC formulaire :\n" + traceback.format_exc())
             # page scannée : modification de l'image, relue par OCR ; puis texte rendu cherchable
             image = Image.new("RGB", (2000, 500), (250, 248, 240))
             ImageDraw.Draw(image).text((120, 150), "Attestation pour Monsieur Paul VERNIER,", fill=(30, 30, 40),

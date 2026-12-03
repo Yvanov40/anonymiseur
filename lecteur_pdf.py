@@ -16,7 +16,7 @@ from theme import Bouton, Carte, Selecteur
 
 MAC = sys.platform == "darwin"
 OUTILS = [("lire", "Lire"), ("texte", "✎ Modifier le texte"), ("note", "💬 Note"), ("surligner", "🖍 Surligner"),
-          ("ecrire", "T Ajouter du texte"), ("fractionner", "✂ Fractionner")]
+          ("ecrire", "T Ajouter du texte"), ("fractionner", "✂ Fractionner"), ("formulaire", "☑ Formulaire")]
 AIDE_OUTILS = {
     "lire": "Lecture. Clic droit sur une page ou une vignette : commenter, pivoter, couper, organiser.",
     "texte": "Survolez un texte puis cliquez pour le modifier. Pages scannées : le texte est d’abord lu par OCR.",
@@ -24,6 +24,8 @@ AIDE_OUTILS = {
     "surligner": "Glissez sur le texte à surligner (ou sur une zone à encadrer).",
     "ecrire": "Cliquez là où le texte doit commencer.",
     "fractionner": "Cliquez à la hauteur où couper la page en deux, ou où ouvrir un espace pour écrire.",
+    "formulaire": "Dessinez une case (ou cliquez) : case à cocher VRAI/FAUX, cellule, ou formule comme dans Excel "
+                  "(=SI(C1=0;SOMME(C2;C3);0)). Les noms (C1, C2…) s’affichent sur les cases.",
 }
 
 
@@ -477,6 +479,22 @@ class LecteurPDF(tk.Frame):
                                    outline=self.th.second, width=3 if k == self.rang else 1)
         if self.survol is not None:
             self.encadrer(self.survol, "survol")
+        if self.outil in ("formulaire", "lire"):
+            self.dessiner_noms_champs()
+
+    def dessiner_noms_champs(self):
+        """Nom de chaque case (C1, C2…) au-dessus d'elle, pour écrire les formules."""
+        visibles = set(self.pages_visibles())
+        for c in self.pdf.champs():
+            if c["page"] not in visibles:
+                continue
+            y0, _, x0, e = self.positions[c["page"]]
+            r = c["rect"]
+            if self.outil == "lire" and c["genre"] != "formule":
+                continue
+            texte = c["nom"] + (" ƒ" if c["genre"] == "formule" else "")
+            self.toile.create_text(x0 + r.x0 * e, y0 + r.y0 * e - 1, anchor="sw", text=texte,
+                                   fill=self.th.accent, font=self.th.f(7, "bold"))
 
     def encadrer(self, ligne, tag):
         if ligne.page >= len(self.positions):
@@ -709,7 +727,7 @@ class LecteurPDF(tk.Frame):
         self.selecteur_outil.choisir(outil)
         self.survol = None
         curseurs = {"texte": "xterm", "note": "hand2", "surligner": "crosshair", "ecrire": "xterm",
-                    "fractionner": "sb_v_double_arrow"}
+                    "fractionner": "sb_v_double_arrow", "formulaire": "crosshair"}
         self.toile.configure(cursor=curseurs.get(outil, ""))
         self.statut(AIDE_OUTILS[outil])
         self.dessiner()
@@ -776,6 +794,9 @@ class LecteurPDF(tk.Frame):
         elif point is None:
             return
         elif self.outil == "lire":
+            champ = self.champ_sous(e.x, e.y)
+            if champ:
+                return self.remplir_champ(champ)
             annotation = self.annotation_sous(e.x, e.y)
             if annotation:
                 self.menu_annotation(annotation, e)
@@ -783,7 +804,7 @@ class LecteurPDF(tk.Frame):
             self.nouvelle_note(*point)
         elif self.outil == "ecrire":
             self.nouveau_texte(*point)
-        elif self.outil == "surligner":
+        elif self.outil in ("surligner", "formulaire"):
             self.trace = (point[0], self.toile.canvasx(e.x), self.toile.canvasy(e.y))
         elif self.outil == "fractionner":
             self.menu_fractionner(point, e)
@@ -803,9 +824,12 @@ class LecteurPDF(tk.Frame):
         self.trace = None
         self.toile.delete("trace")
         x1, y1 = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
+        py0, _, px0, ech = self.positions[n]
+        if self.outil == "formulaire":
+            return self.menu_nouveau_champ(n, (min(x0, x1) - px0) / ech, (min(y0, y1) - py0) / ech,
+                                           (max(x0, x1) - px0) / ech, (max(y0, y1) - py0) / ech, e)
         if abs(x1 - x0) < 4 and abs(y1 - y0) < 4:
             return
-        py0, _, px0, ech = self.positions[n]
         rect = (min(x0, x1) - px0) / ech, (min(y0, y1) - py0) / ech, (max(x0, x1) - px0) / ech, \
             (max(y0, y1) - py0) / ech
         self.pdf.surligner(n, rect)
@@ -819,6 +843,10 @@ class LecteurPDF(tk.Frame):
             return
         n, x, y = point
         m = self._menu()
+        champ = self.champ_sous(e.x, e.y)
+        if champ:
+            self._entrees_champ(m, champ)
+            m.add_separator()
         annotation = self.annotation_sous(e.x, e.y)
         if annotation:
             self._entrees_annotation(m, annotation)
@@ -859,6 +887,96 @@ class LecteurPDF(tk.Frame):
         m = self._menu()
         self._entrees_annotation(m, annotation)
         m.tk_popup(e.x_root, e.y_root)
+
+    # ------------------------------------------------------------ formulaire façon Excel
+
+    def champ_sous(self, ex, ey):
+        point = self.point_page(ex, ey)
+        if point is None:
+            return None
+        n, x, y = point
+        for c in self.pdf.champs(n):
+            r = c["rect"]
+            if r.x0 - 2 <= x <= r.x1 + 2 and r.y0 - 2 <= y <= r.y1 + 2:
+                return c
+        return None
+
+    def menu_nouveau_champ(self, n, x0, y0, x1, y1, e):
+        petit = (x1 - x0) < 6 and (y1 - y0) < 6  # simple clic : taille par défaut
+
+        def creer(genre):
+            if petit:
+                rect = (x0, y0, x0 + 13, y0 + 13) if genre == "case" else (x0, y0, x0 + 110, y0 + 18)
+            else:
+                rect = (x0, y0, x1, y1)
+            formule = None
+            if genre == "formule":
+                noms = ", ".join(c["nom"] for c in self.pdf.champs()) or "aucune case pour l’instant"
+                formule = self.demander_texte("Cellule formule", "Formule comme dans Excel, par exemple "
+                                              "=SI(C1=0;SOMME(C2;C3);0)\nCases existantes : " + noms, "=")
+                if not formule or formule.strip() == "=":
+                    return
+            try:
+                nom = self.pdf.ajouter_champ(n, rect, genre, formule=formule)
+            except Exception as ex:  # noqa: BLE001
+                messagebox.showerror("Formulaire", f"Case non créée : {ex}", parent=self)
+                return
+            self.apres_modification(message=f"☑ Case « {nom} » créée ({'VRAI/FAUX' if genre == 'case' else genre})")
+        m = self._menu()
+        m.add_command(label="☑ Case à cocher (VRAI / FAUX)", command=lambda: creer("case"))
+        m.add_command(label="▭ Cellule (texte ou nombre)", command=lambda: creer("cellule"))
+        m.add_command(label="ƒ Cellule formule (=SI, SOMME, ET, OU…)", command=lambda: creer("formule"))
+        m.add_command(label="Annuler", command=lambda: None)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def remplir_champ(self, champ):
+        nom = champ["nom"]
+        if champ["genre"] == "formule":
+            erreur = getattr(self.pdf, "erreurs_formules", {}).get(nom)
+            self.statut(f"{nom} = {champ['valeur']}   ({champ['formule']})" + (f" — ✗ {erreur}" if erreur else ""))
+            return
+        if champ["genre"] == "case":
+            resultats = self.pdf.changer_valeur(nom, not champ["valeur"])
+        else:
+            texte = self.demander_texte(f"Cellule {nom}", f"Valeur de {nom} (texte ou nombre) :", champ["valeur"])
+            if texte is None:
+                return
+            resultats = self.pdf.changer_valeur(nom, texte)
+        self.oublier_rendus(self.pdf)
+        self.mise_en_page()
+        calculs = ", ".join(f"{k} = {v}" for k, v in resultats.items())
+        self.statut(f"{nom} modifié" + (f" — {calculs}" if calculs else "") + " (pensez à enregistrer)")
+
+    def _entrees_champ(self, m, champ):
+        nom = champ["nom"]
+        genre = {"case": "case à cocher", "cellule": "cellule", "formule": "formule"}[champ["genre"]]
+        m.add_command(label=f"{nom} ({genre})" + (f" : {champ['formule']}" if champ["formule"] else ""),
+                      state="disabled")
+        if champ["genre"] != "formule":
+            m.add_command(label="Changer la valeur" if champ["genre"] == "cellule" else "Cocher / décocher",
+                          command=lambda: self.remplir_champ(champ))
+        else:
+            m.add_command(label="Modifier la formule…", command=lambda: self._modifier_champ(nom, formule=True,
+                                                                                            actuelle=champ["formule"]))
+        m.add_command(label="Renommer…", command=lambda: self._modifier_champ(nom))
+        m.add_command(label="Supprimer la case", command=lambda: (self.pdf.supprimer_champ(nom),
+                                                                  self.apres_modification(message=f"{nom} supprimée")))
+
+    def _modifier_champ(self, nom, formule=False, actuelle=""):
+        if formule:
+            texte = self.demander_texte(f"Formule de {nom}", "Formule (comme dans Excel) :", actuelle)
+            options = {"formule": texte}
+        else:
+            texte = self.demander_texte(f"Renommer {nom}", "Nouveau nom (les formules qui l’utilisent suivent) :", nom)
+            options = {"nouveau_nom": (texte or "").strip()}
+        if not texte:
+            return
+        try:
+            self.pdf.modifier_champ(nom, **options)
+        except Exception as ex:  # noqa: BLE001
+            messagebox.showerror("Formulaire", f"Modification impossible : {ex}", parent=self)
+            return
+        self.apres_modification(message=f"{nom} modifiée")
 
     def nouvelle_note(self, n, x, y):
         texte = self.demander_texte("Nouvelle note", "Commentaire (visible en survolant l’icône dans tous les "
