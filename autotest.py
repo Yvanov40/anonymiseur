@@ -371,6 +371,8 @@ def autotest(args):
             ed.fermer()
             relu = pymupdf.open(dp / "numerique_modifie.pdf")
             spans = [s for b in relu[0].get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]]
+            for sp in spans:  # certaines polices (Calibri de Windows) relisent l'espace comme insécable
+                sp["text"] = sp["text"].replace("\xa0", " ")
             nouveau = next((s for s in spans if "480" in s["text"]), None)
             famille = E.style_police(police_avant)[0]
             meme_police = nouveau is not None and E.style_police(nouveau["font"])[0][:5] == famille[:5]
