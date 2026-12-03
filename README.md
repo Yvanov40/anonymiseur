@@ -14,9 +14,9 @@ aucun fichier n'est envoyé sur Internet.
 L'Anonymiseur apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous l'avez choisi).
 
 
-## Relire des PDF en direct
+## Relire et comparer (PDF, Word, Excel, PowerPoint)
 
-Mode **Relire des PDF** : déposez un ou plusieurs PDF, ils s'ouvrent ensemble dans un lecteur avec le
+Mode **Relire et comparer** : déposez des PDF, Word, Excel ou PowerPoint, ils s'ouvrent ensemble dans un lecteur avec le
 caviardage proposé et, à droite, la **table de correspondance** commune (même personne = même code dans
 tous les PDF). On corrige à la souris avant d'exporter :
 
@@ -26,7 +26,12 @@ tous les PDF). On corrige à la souris avant d'exporter :
 - table : interrupteur pour masquer / laisser visible partout, clic sur une ligne pour voir où elle est ;
 - « Voir le texte sous les bandes » pour vérifier ce qui est masqué.
 
-**Ajouter des PDF en cours de relecture** : bouton « ＋ Ajouter des PDF » ou glisser-déposer n'importe où
+**Word, Excel, PowerPoint** : affichés sous forme d'aperçu du texte (paragraphes, tableaux, onglets,
+diapositives) avec la même table ; à l'export, le document est anonymisé dans son format d'origine (mise en
+forme conservée, étiquettes [P1]…) en appliquant les corrections : textes ajoutés à la main masqués partout,
+données laissées visibles exclues. (Pas de zone dessinée ni de retrait « à un seul endroit » dans un Office.)
+
+**Ajouter des documents en cours de relecture** : bouton « ＋ Ajouter des PDF » ou glisser-déposer n'importe où
 sur la fenêtre (ou dans la fenêtre principale). Les nouveaux documents sont analysés et comparés
 automatiquement : un nom trouvé dans un nouveau document est aussi masqué dans ceux déjà ouverts, avec le
 même code. Les corrections déjà faites sont gardées (données laissées visibles, textes masqués « partout »
@@ -84,6 +89,7 @@ Les branches `claude/**` sont fabriquées et testées de la même façon, sans p
 | `anonymiser.py` | Moteur (détection, caviardage, clé de pseudonymes, remise en clair) |
 | `theme.py` | Apparence personnalisable : palette, cartes arrondies avec ombre, boutons, interrupteurs |
 | `maj.py` | Mises à jour intégrées (vérification, téléchargement vérifié, installation) |
+| `comptable.py` | Vocabulaire du plan comptable général (bilans, liasses) : jamais pris pour des noms |
 | `relecture.py` | Relecture de plusieurs PDF : bandes, table commune, ajouts à la main, export |
 | `lecteur.py` | Fenêtre de relecture (pages, bandes en direct, table de correspondance) |
 | `metadonnees.py` | Nettoyage des métadonnées et zones cachées des fichiers Office, balayage final |

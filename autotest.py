@@ -243,11 +243,11 @@ def autotest(args):
         # --- relecture de plusieurs PDF ensemble : codes communs, ajout à la main, retrait, export
         import relecture
         (dossier / "relecture").mkdir()
-        for nom, lignes in (("a.pdf", ["Bail entre Monsieur Paul VERNIER et Bouchard & Fils.",
-                                        "Contrat n° 2024-58741. Loyer : 1 250 euros."]),
-                            ("b.pdf", ["Dossier suivi par VERNIER, copie à Bouchard & Fils."])):
+        for nom, phrases in (("a.pdf", ["Bail entre Monsieur Paul VERNIER et Bouchard & Fils.",
+                                         "Contrat n° 2024-58741. Loyer : 1 250 euros."]),
+                             ("b.pdf", ["Dossier suivi par VERNIER, copie à Bouchard & Fils."])):
             r = pymupdf.open(); pr = r.new_page()
-            for i, l in enumerate(lignes):
+            for i, l in enumerate(phrases):
                 pr.insert_text((50, 80 + 22 * i), l, fontsize=11)
             r.save(dossier / "relecture" / nom)
         session = relecture.Session(anon, sorted((dossier / "relecture").glob("*.pdf")), journal=lambda t: None)
@@ -280,6 +280,68 @@ def autotest(args):
         else:
             ok = False
             note(f"ÉCHEC ajout à la relecture : {len(s3.analyses)} document(s), {n3} bande(s)")
+
+        # --- bilan en colonnes : montants et vocabulaire comptable jamais masqués, vrai SIREN masqué
+        import random
+        hasard = random.Random(7)
+        bilan = pymupdf.open(); pb = bilan.new_page()
+        pb.insert_text((40, 40), "SAS QWX DISTRIBUTION - SIREN 732 829 320 - Bilan actif", fontsize=9)
+        for x, t in ((330, "Brut"), (400, "Amort."), (470, "Net N"), (530, "Net N-1")):
+            pb.insert_text((x, 52), t, fontsize=8)
+        libelles = ["Frais d'établissement", "Fonds commercial", "Constructions", "Autres immobilisations corporelles",
+                    "Participations", "Marchandises", "Clients et comptes rattachés", "Autres créances",
+                    "Disponibilités", "Charges constatées d'avance", "Dettes fournisseurs et comptes rattachés",
+                    "Report à nouveau", "Capital social ou individuel", "411000 Clients", "401000 Fournisseurs"]
+        for i, l in enumerate(libelles * 3):
+            y = 70 + 13 * i
+            pb.insert_text((40, y), l, fontsize=8)
+            pb.insert_text((300, y), "ABCDEFGH"[i % 8] + "ABCDEFGHJK"[i % 10], fontsize=7)
+            for x in (330, 400, 470, 530):
+                pb.insert_text((x, y), f"{hasard.randint(100_000_000, 999_999_999):,}".replace(",", " "), fontsize=8)
+        bilan.save(dossier / "relecture" / "bilan.pdf")
+        ab = A.analyser_pdf(dossier / "relecture" / "bilan.pdf", anon)
+        bandes_bilan = [b for page in A.bandes_pdf(ab, anon).values() for b in page]
+        ab.fermer()
+        en_trop = sorted({b[5] for b in bandes_bilan if b[5] not in ("QWX DISTRIBUTION", "732 829 320")})
+        if en_trop or not any(b[5] == "732 829 320" for b in bandes_bilan):
+            ok = False
+            note(f"ÉCHEC bilan : masqué à tort {en_trop[:6]} / SIREN de la société masqué : "
+                 f"{any(b[5] == '732 829 320' for b in bandes_bilan)}")
+        else:
+            note("OK     bilan (180 montants et les libellés comptables laissés, SIREN de la société masqué)")
+
+        # --- relecture mêlant PDF, Word et Excel : même table, corrections appliquées à l'export Office
+        dm = dossier / "relecture_office"
+        dm.mkdir()
+        dw = docx.Document(); dw.add_paragraph("Bail entre Monsieur Paul VERNIER et Bouchard & Fils.")
+        dw.save(dm / "bail.docx")
+        cw = openpyxl.Workbook(); fw = cw.active
+        fw.append(["Nom", "Remarque"]); fw.append(["Paul VERNIER", "Contrat n° 2024-58741"]); cw.save(dm / "suivi.xlsx")
+        rp = pymupdf.open(); rp.new_page().insert_text((50, 80), "Copie à Bouchard & Fils pour VERNIER.", fontsize=11)
+        rp.save(dm / "copie.pdf")
+        s4 = relecture.Session(anon, sorted(dm.glob("*.*")), journal=lambda t: None)
+        s4.analyser()
+        genres = sorted(a.genre for a in s4.analyses)
+        s4.masquer_partout("Bouchard & Fils", "ORGANISATION")
+        for l in s4.table():
+            if l["type"] == "REFERENCE":
+                s4.basculer(l["etiquette"], False)
+        sortis = s4.exporter(anonymiser_nom=False, journal=lambda t: None)
+        s4.fermer()
+
+        def contenu(f):
+            if f.suffix == ".pdf":
+                return " ".join(pg.get_text() for pg in pymupdf.open(f))
+            with zipfile.ZipFile(f) as z:
+                return " ".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist() if n.endswith(".xml"))
+        textes_m = {f.suffix: contenu(f) for f in sortis}
+        fuites = [ext for ext, t in textes_m.items() if "VERNIER" in t or "Bouchard" in t]
+        if genres == ["Excel", "PDF", "Word"] and not fuites and "2024-58741" in textes_m.get(".xlsx", ""):
+            note("OK     relecture PDF + Word + Excel (table commune, ajout à la main, export au format d’origine)")
+        else:
+            ok = False
+            note(f"ÉCHEC relecture Office : genres={genres}, encore lisible dans {fuites}, "
+                 f"référence laissée visible={'2024-58741' in textes_m.get('.xlsx', '')}")
 
         # --- numéros de contrat
         rates = [t for t, secret in CONTRATS if secret in anon.anonymiser(t)[0]]

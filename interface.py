@@ -200,7 +200,7 @@ class Application:
         # Choix du mode
         haut = tk.Frame(corps, bg=th.fond)
         haut.pack(fill="x", padx=px(10), pady=(px(6), 0))
-        self.choix_mode = Selecteur(haut, th, [("anonymiser", "Anonymiser"), ("relire", "Relire des PDF"),
+        self.choix_mode = Selecteur(haut, th, [("anonymiser", "Anonymiser"), ("relire", "Relire et comparer"),
                                                 ("remettre", "Remettre les noms")],
                                     self.mode.get(), self.mode.set, petit=False)
         self.choix_mode.pack(side="left")
@@ -474,8 +474,8 @@ class Application:
         self.choix_mode.choisir(self.mode.get())
         self.resume.configure(text=(
             "Les étiquettes [P1], [PERSONNE_1]… redeviennent les vrais noms." if remettre else
-            "Déposez un ou plusieurs PDF : ils s’ouvrent avec le caviardage proposé et la table de "
-            "correspondance, pour corriger en direct avant d’exporter (même code dans tous les PDF)."
+            "Déposez des PDF, Word, Excel ou PowerPoint : ils s’ouvrent ensemble avec le caviardage proposé et "
+            "la table de correspondance, pour corriger en direct avant d’exporter (même code partout)."
             if self.mode.get() == "relire" else
             "Glissez, collez ou choisissez des documents : les originaux ne sont "
             "pas modifiés, les résultats vont dans « Anonymisés »."))
@@ -503,7 +503,7 @@ class Application:
 
         remettre = self.mode.get() == "remettre"
         if self.mode.get() == "relire":
-            texte = "Déposez les PDF à relire ensemble" if GLISSER_OK else "Cliquez pour choisir des PDF"
+            texte = "Déposez les documents à relire ensemble" if GLISSER_OK else "Cliquez pour choisir"
         elif remettre:
             texte = "Déposez les documents à remettre en clair" if GLISSER_OK else "Cliquez pour choisir"
         else:
@@ -530,7 +530,7 @@ class Application:
         z.create_text(cx, haut + 128 * k, text=sous, fill=th.discret, font=th.f(9))
         z.create_text(cx, haut + 150 * k, width=max(120, l - 40), justify="center",
                       text=("Word · Excel · PowerPoint · texte — avec [P1], [PERSONNE_1]…" if remettre
-                            else "PDF — plusieurs à la fois pour un caviardage commun" if self.mode.get() == "relire"
+                            else "PDF · Word · Excel · PowerPoint — un caviardage commun" if self.mode.get() == "relire"
                             else "PDF · Word · Excel · PowerPoint · images · texte"),
                       fill=th.accent, font=th.f(9, "bold"))
 
@@ -620,17 +620,20 @@ class Application:
                     images=self.images.get(), noir=self.noir.get(), garder_logos=self.garder_logos.get())
 
     def ajouter_relecture(self, chemins):
-        """Mode « Relire des PDF » : les PDF déposés s'ouvrent ensemble dans le lecteur."""
+        """Mode « Relire » : PDF, Word, Excel, PowerPoint déposés s'ouvrent ensemble dans le lecteur."""
+        from relecture import EXTENSIONS
         pdfs = []
         for c in map(Path, chemins):
-            candidats = sorted(c.rglob("*.pdf")) if c.is_dir() else [c]
+            candidats = sorted(x for x in c.rglob("*") if x.suffix.lower() in EXTENSIONS) if c.is_dir() else [c]
             for f in candidats:
-                if f.suffix.lower() != ".pdf":
-                    self.ecrire(f"✗ {f.name} : la relecture ne concerne que les PDF (utilisez « Anonymiser »).")
-                elif f.exists() and not re.search(r"_(caviarde|anonymise)(_INCOMPLET)?$", f.stem):
+                if f.suffix.lower() not in EXTENSIONS:
+                    self.ecrire(f"✗ {f.name} : la relecture prend les PDF, Word, Excel et PowerPoint "
+                                "(utilisez « Anonymiser » pour les autres).")
+                elif (f.exists() and not f.name.startswith("~$")
+                      and not re.search(r"_(caviarde|anonymise)(_INCOMPLET)?$", f.stem)):
                     pdfs.append(f)
         if not pdfs:
-            self.ecrire("Aucun PDF à relire dans ce dépôt.", "info")
+            self.ecrire("Aucun document à relire dans ce dépôt.", "info")
             return
         if self.lecteur is not None and self.lecteur.winfo_exists():
             # relecture déjà ouverte : les PDF y sont ajoutés et comparés avec ceux déjà ouverts
@@ -638,7 +641,7 @@ class Application:
             self.lecteur.ajouter_fichiers(pdfs)
             return
         self.travaux.put(("relire", pdfs, self.options()))
-        self.ecrire(f"{len(pdfs)} PDF à relire : analyse en cours…", "info")
+        self.ecrire(f"{len(pdfs)} document(s) à relire : analyse en cours…", "info")
 
     def ajouter_remise(self, chemins):
         """Mode « Remettre les vrais noms » : chaque document est associé à sa clé de pseudonymes."""
@@ -713,7 +716,7 @@ class Application:
                     session.analyser(progression=lambda t: self.file.put(("etat", t)))
                     if session.analyses:
                         self.file.put(("relecture", session))
-                        self.file.put(("etat", "Relecture ouverte : corrigez puis « Exporter les PDF caviardés »."))
+                        self.file.put(("etat", "Relecture ouverte : corrigez puis « Exporter les documents »."))
                 except Exception as e:
                     self.file.put(("erreur", ("Relecture impossible", e)))
                 self.file.put(("fin", None))
@@ -812,7 +815,7 @@ class Application:
             self.signaler_erreur("La fenêtre de relecture n’a pas pu s’ouvrir", e)
             return
         self.afficher_lecteur()
-        self.ecrire(f"✓ Relecture ouverte dans la fenêtre « Relecture des PDF » ({len(session.analyses)} document(s)). "
+        self.ecrire(f"✓ Relecture ouverte dans la fenêtre « Relecture » ({len(session.analyses)} document(s)). "
                     "Si vous ne la voyez pas, cliquez dans la zone de dépôt ou sur l’icône dans la barre des tâches.")
 
     def afficher_lecteur(self):
@@ -873,7 +876,7 @@ class Application:
             self.barre.stop()
             self.barre.pack_forget()
             if self.mode.get() == "relire" and self.lecteur is not None and self.lecteur.winfo_exists():
-                self.afficher_etat("Relecture ouverte dans sa fenêtre : corrigez puis « Exporter les PDF caviardés ».")
+                self.afficher_etat("Relecture ouverte dans sa fenêtre : corrigez puis « Exporter les documents ».")
             else:
                 self.afficher_etat(f"Terminé. {CTRL}C pour copier les fichiers produits.")
         elif genre == "erreur":

@@ -28,7 +28,7 @@ class Lecteur(tk.Toplevel):
         super().__init__(app.racine)
         self.app, self.session, self.th = app, session, app.th
         th = self.th
-        self.title("Relecture des PDF — Anonymiseur")
+        self.title("Relecture — Anonymiseur")
         self.configure(bg=th.fond)
         try:
             import interface
@@ -66,7 +66,7 @@ class Lecteur(tk.Toplevel):
         # Bandeau
         haut = tk.Frame(self, bg=th.fond)
         haut.pack(fill="x", padx=px(16), pady=(px(12), px(4)))
-        tk.Label(haut, text="Relecture des PDF", bg=th.fond, fg=th.texte, font=th.f(16, "bold")).pack(side="left")
+        tk.Label(haut, text="Relecture", bg=th.fond, fg=th.texte, font=th.f(16, "bold")).pack(side="left")
         tk.Label(haut, text="   Glissez sur un texte pour le masquer · Cliquez sur une bande pour la retirer · "
                             "Glissez sur une zone vide pour masquer un logo ou une signature",
                  bg=th.fond, fg=th.discret, font=th.f(9)).pack(side="left", pady=(px(4), 0))
@@ -75,7 +75,7 @@ class Lecteur(tk.Toplevel):
         bas.pack(fill="x", side="bottom", padx=px(16), pady=(px(4), px(12)))
         self.etat = tk.Label(bas, text="", bg=th.fond, fg=th.discret, font=th.f(9), anchor="w")
         self.etat.pack(side="left", fill="x", expand=True)
-        Bouton(bas, th, "Exporter les PDF caviardés", self.exporter, "plein", icone="✔").pack(side="right")
+        Bouton(bas, th, "Exporter les documents", self.exporter, "plein", icone="✔").pack(side="right")
         Bouton(bas, th, "Fermer", self.fermer, "fantome").pack(side="right", padx=(0, px(8)))
 
         corps = tk.Frame(self, bg=th.fond)
@@ -86,9 +86,9 @@ class Lecteur(tk.Toplevel):
         gauche.pack(side="left", fill="y")
         tk.Label(gauche.interieur, text="Documents", bg=th.carte, fg=th.texte, font=th.f(10, "bold"),
                  anchor="w").pack(fill="x", pady=(0, px(6)))
-        Bouton(gauche.interieur, th, "Ajouter des PDF", self.choisir_fichiers, "doux", petit=True, largeur=180,
+        Bouton(gauche.interieur, th, "Ajouter des documents", self.choisir_fichiers, "doux", petit=True, largeur=180,
                icone="＋").pack(side="bottom", fill="x", pady=(px(8), 0))
-        self.aide_depot = tk.Label(gauche.interieur, text="ou glissez des PDF\nsur cette fenêtre", bg=th.carte,
+        self.aide_depot = tk.Label(gauche.interieur, text="PDF, Word, Excel, PowerPoint :\nou glissez-les sur cette fenêtre", bg=th.carte,
                                    fg=th.discret, font=th.f(8), justify="center")
         self.aide_depot.pack(side="bottom", fill="x")
         self.liste_docs = tk.Frame(gauche.interieur, bg=th.carte, width=px(190))
@@ -174,8 +174,10 @@ class Lecteur(tk.Toplevel):
 
     def choisir_fichiers(self):
         from tkinter import filedialog
-        fichiers = filedialog.askopenfilenames(parent=self, title="Ajouter des PDF à la relecture",
-                                               filetypes=[("PDF", "*.pdf"), ("Tous les fichiers", "*.*")])
+        fichiers = filedialog.askopenfilenames(
+            parent=self, title="Ajouter des documents à la relecture",
+            filetypes=[("PDF, Word, Excel, PowerPoint", "*.pdf *.docx *.doc *.xlsx *.xlsm *.xls *.pptx *.pptm *.ppt"),
+                       ("Tous les fichiers", "*.*")])
         if fichiers:
             self.ajouter_fichiers(fichiers)
 
@@ -185,11 +187,11 @@ class Lecteur(tk.Toplevel):
         if self.occupe:
             self.etat.configure(text="Une analyse est déjà en cours : patientez quelques instants.")
             return
-        ouverts = {a.chemin.resolve() for a in self.session.analyses}
+        ouverts = {a.source.resolve() for a in self.session.analyses}
         pdfs, ignores = [], 0
         for c in map(Path, chemins):
-            for f in (sorted(c.rglob("*.pdf")) if c.is_dir() else [c]):
-                if (f.suffix.lower() != ".pdf" or not f.exists()
+            for f in (sorted(x for x in c.rglob("*") if x.suffix.lower() in R.EXTENSIONS) if c.is_dir() else [c]):
+                if (f.suffix.lower() not in R.EXTENSIONS or not f.exists() or f.name.startswith("~$")
                         or re.search(r"_(caviarde|anonymise)(_INCOMPLET)?$", f.stem)):
                     ignores += 1
                 elif f.resolve() in ouverts:
@@ -197,11 +199,12 @@ class Lecteur(tk.Toplevel):
                 elif f not in pdfs:
                     pdfs.append(f)
         if not pdfs:
-            self.etat.configure(text="Rien à ajouter : seuls les PDF d’origine, pas encore ouverts, sont ajoutés.")
+            self.etat.configure(text="Rien à ajouter : seuls les PDF, Word, Excel et PowerPoint d’origine, pas encore "
+                                     "ouverts, sont ajoutés.")
             return
         self.occupe = True
         self.configure(cursor="watch")
-        self.etat.configure(text=f"Analyse de {len(pdfs)} PDF ajouté(s) et comparaison avec les documents ouverts…")
+        self.etat.configure(text=f"Analyse de {len(pdfs)} document(s) ajouté(s) et comparaison avec ceux déjà ouverts…")
         self.app.travaux.put(("ajouter_relecture", (self.session, pdfs), None))
 
     def progression(self, texte):
@@ -224,7 +227,7 @@ class Lecteur(tk.Toplevel):
         if len(self.session.analyses) > avant:
             self.ouvrir(avant)
         self.dessiner()
-        message = f"✓ {len(self.session.analyses) - avant} PDF ajouté(s) : {n} nouvelle(s) bande(s)"
+        message = f"✓ {len(self.session.analyses) - avant} document(s) ajouté(s) : {n} nouvelle(s) bande(s)"
         if anciennes:
             message += f", dont {anciennes} dans les documents déjà ouverts (noms trouvés dans les nouveaux)"
         self.etat.configure(text=message + ".")
@@ -256,10 +259,11 @@ class Lecteur(tk.Toplevel):
         for i, analyse in enumerate(self.session.analyses):
             n = sum(1 for b in self.session.bandes if b.doc == i and b.actif)
             actif = i == self.doc
-            b = Bouton(self.liste_docs, th, self._court(analyse.chemin.name, 22), lambda i=i: self.ouvrir(i),
+            b = Bouton(self.liste_docs, th, self._court(analyse.source.name, 22), lambda i=i: self.ouvrir(i),
                        "doux" if actif else "fantome", petit=True, largeur=180)
             b.pack(fill="x", pady=px(2))
-            tk.Label(self.liste_docs, text=f"{len(self.affichage[i])} p. · {n} bande(s)", bg=th.carte,
+            genre = "" if analyse.genre == "PDF" else f"{analyse.genre} · "
+            tk.Label(self.liste_docs, text=f"{genre}{len(self.affichage[i])} p. · {n} bande(s)", bg=th.carte,
                      fg=th.discret, font=th.f(8), anchor="w").pack(fill="x", padx=px(14), pady=(0, px(4)))
 
     @staticmethod
@@ -292,7 +296,9 @@ class Lecteur(tk.Toplevel):
             y += h + px(18)
         self.hauteur_totale = y
         c.configure(scrollregion=(0, 0, max(l, largeur_max * echelle + px(40)), y))
-        self.titre_doc.configure(text=self._court(self.session.analyses[self.doc].chemin.name, 60))
+        analyse = self.session.analyses[self.doc]
+        suffixe = "" if analyse.genre == "PDF" else f"  ·  aperçu ({analyse.genre})"
+        self.titre_doc.configure(text=self._court(analyse.source.name, 34) + suffixe)
         self.lib_zoom.configure(text=f"{round(self.zoom * 100)} %")
         self.dessiner()
 
@@ -457,7 +463,17 @@ class Lecteur(tk.Toplevel):
         n = len(self.session.occurrences(bande.etiquette))
         m.add_command(label=f"{A.code_de(bande.etiquette)} — « {self._court(nom, 40)} »", state="disabled")
         m.add_separator()
-        if bande.actif:
+        office = self.session.analyses[bande.doc].genre != "PDF"
+        if bande.actif and office:
+            m.add_command(label="Laisser visible dans ce document",
+                          command=lambda: self.changer_dans_document(bande, False))
+            if n > 1:
+                m.add_command(label=f"Laisser visible partout ({n} endroits)",
+                              command=lambda: self.changer_donnee(bande.etiquette, False))
+        elif not bande.actif and office:
+            m.add_command(label="Masquer à nouveau dans ce document",
+                          command=lambda: self.changer_dans_document(bande, True))
+        elif bande.actif:
             m.add_command(label="Laisser visible ici seulement", command=lambda: self.changer_bande(bande, False))
             if n > 1:
                 m.add_command(label=f"Laisser visible partout ({n} endroits)",
@@ -482,10 +498,15 @@ class Lecteur(tk.Toplevel):
             for type_, libelle in R.TYPES_MANUELS:
                 m.add_command(label=f"Masquer partout (tous les documents) : {libelle}",
                               command=lambda t=type_: self.masquer_partout(texte, t))
-            m.add_separator()
-            m.add_command(label="Masquer seulement ici", command=lambda: self.masquer_ici(page, mots))
-        m.add_command(label="Masquer cette zone telle quelle (logo, signature, tampon…)",
-                      command=lambda: self.masquer_zone(page, rect))
+            if self.session.analyses[self.doc].genre == "PDF":
+                m.add_separator()
+                m.add_command(label="Masquer seulement ici", command=lambda: self.masquer_ici(page, mots))
+        if self.session.analyses[self.doc].genre == "PDF":
+            m.add_command(label="Masquer cette zone telle quelle (logo, signature, tampon…)",
+                          command=lambda: self.masquer_zone(page, rect))
+        elif not mots:
+            m.add_command(label="Aperçu du texte : les logos et images du document sont traités à l’export",
+                          state="disabled")
         m.add_separator()
         m.add_command(label="Annuler", command=lambda: self.toile.delete("selection"))
         m.bind("<Unmap>", lambda ev: self.after(200, lambda: self.toile.delete("selection")))
@@ -504,6 +525,13 @@ class Lecteur(tk.Toplevel):
 
     def changer_donnee(self, etiquette, actif):
         self.session.basculer(etiquette, actif)
+        self.apres_changement()
+
+    def changer_dans_document(self, bande, actif):
+        for b in self.session.bandes:
+            if b.doc == bande.doc and b.base == bande.base:
+                b.actif = actif
+        self.session.modifie = True
         self.apres_changement()
 
     def supprimer_zone(self, bande):
@@ -606,7 +634,7 @@ class Lecteur(tk.Toplevel):
         self.ouvrir(b.doc)
         self.montrer(b.page, b.y0, bande=b)
         self.etat.configure(text=f"{A.code_de(etiquette)} : endroit {rang + 1} sur {len(occ)} — "
-                                 f"{self.session.analyses[b.doc].chemin.name}, page {b.page + 1}")
+                                 f"{self.session.analyses[b.doc].source.name}, page {b.page + 1}")
 
     # ------------------------------------------------------------ export, fermeture
 
@@ -619,7 +647,7 @@ class Lecteur(tk.Toplevel):
 
     def export_termine(self, produits):
         if produits:
-            self.etat.configure(text=f"✓ {len(produits)} PDF caviardé(s) dans « {A.DOSSIER_RESULTATS} ». "
+            self.etat.configure(text=f"✓ {len(produits)} document(s) anonymisé(s) dans « {A.DOSSIER_RESULTATS} ». "
                                      "Vous pouvez continuer à corriger puis exporter de nouveau.")
 
     def fermer(self):

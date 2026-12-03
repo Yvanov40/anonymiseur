@@ -8,6 +8,11 @@ from pathlib import Path
 
 import anonymiser as A
 
+# Documents Office relus avec les PDF : aperçu du texte dans le lecteur, export dans le format d'origine
+GENRES = {".docx": "Word", ".doc": "Word", ".xlsx": "Excel", ".xlsm": "Excel", ".xls": "Excel",
+          ".pptx": "PowerPoint", ".pptm": "PowerPoint", ".ppt": "PowerPoint"}
+EXTENSIONS = {".pdf"} | set(GENRES)
+
 TYPES_MANUELS = [("PERSONNE", "Personne"), ("ORGANISATION", "Société / organisation"), ("ADRESSE", "Adresse"),
                  ("REFERENCE", "Référence / numéro"), ("AUTRE", "Autre donnée")]
 
@@ -38,6 +43,123 @@ def _jetons(texte):
     return re.findall(r"\w+", _norme(texte))
 
 
+def _texte_xml(element):
+    """Texte d'un élément Office (paragraphe, cellule…), toutes les balises <t> réunies."""
+    return "".join(t.text or "" for t in element.iter() if isinstance(t.tag, str) and t.tag.endswith("}t"))
+
+
+def blocs_office(chemin):
+    """Texte d'un document Office, dans l'ordre, pour l'aperçu : [(titre ou None, [lignes])]."""
+    chemin = Path(chemin)
+    ext = chemin.suffix.lower()
+    if ext in (".doc", ".xls", ".ppt"):
+        chemin = A.convertir_ancien_format(chemin)  # via Word / Excel / PowerPoint installé
+        ext = chemin.suffix.lower()
+    blocs = []
+    if ext == ".docx":
+        import docx
+        d = docx.Document(str(chemin))
+        for section in d.sections[:1]:
+            haut = [p.text for p in section.header.paragraphs if p.text.strip()]
+            if haut:
+                blocs.append(("En-tête", haut))
+        lignes = []
+        for el in d.element.body.iterchildren():
+            nom = el.tag.rsplit("}", 1)[-1]
+            if nom == "p":
+                lignes.append(_texte_xml(el))
+            elif nom == "tbl":
+                for ligne in el.iter(el.tag.rsplit("}", 1)[0] + "}tr"):
+                    cellules = [_texte_xml(c) for c in ligne if c.tag.endswith("}tc")]
+                    lignes.append("  |  ".join(x for x in cellules if x.strip()))
+        blocs.append((None, lignes))
+        for section in d.sections[:1]:
+            bas = [p.text for p in section.footer.paragraphs if p.text.strip()]
+            if bas:
+                blocs.append(("Pied de page", bas))
+    elif ext in (".xlsx", ".xlsm"):
+        import openpyxl
+        classeur = openpyxl.load_workbook(str(chemin), read_only=True, data_only=True)
+        for feuille in classeur.worksheets:
+            lignes = []
+            for i, valeurs in enumerate(feuille.iter_rows(values_only=True)):
+                if i >= 3000:
+                    lignes.append("… (suite de l’onglet non affichée dans l’aperçu, mais traitée à l’export)")
+                    break
+                cellules = [str(v) for v in valeurs if v is not None and str(v).strip()]
+                if cellules:
+                    lignes.append("  |  ".join(cellules))
+            blocs.append((f"Onglet « {feuille.title} »", lignes))
+        classeur.close()
+    elif ext in (".pptx", ".pptm"):
+        from pptx import Presentation
+        presentation = Presentation(str(chemin))
+        for n, diapo in enumerate(presentation.slides, 1):
+            lignes = []
+            for forme in diapo.shapes:
+                if forme.has_text_frame:
+                    lignes += [p.text for p in forme.text_frame.paragraphs if p.text.strip()]
+                if getattr(forme, "has_table", False) and forme.has_table:
+                    for ligne in forme.table.rows:
+                        lignes.append("  |  ".join(c.text for c in ligne.cells if c.text.strip()))
+            if diapo.has_notes_slide and diapo.notes_slide.notes_text_frame.text.strip():
+                lignes += ["Notes : " + diapo.notes_slide.notes_text_frame.text]
+            blocs.append((f"Diapositive {n}", lignes))
+    return blocs
+
+
+def apercu_office(chemin, dossier):
+    """PDF d'aperçu du texte d'un document Office (pour l'afficher et le corriger dans le lecteur)."""
+    import pymupdf
+    chemin = Path(chemin)
+    sortie = Path(dossier) / (chemin.name + ".apercu.pdf")
+    doc = pymupdf.open()
+    marge, largeur, hauteur = 50, 595, 842
+    page, y = None, 0
+
+    def nouvelle_page():
+        nonlocal page, y
+        page = doc.new_page(width=largeur, height=hauteur)
+        page.insert_text((marge, 30), f"Aperçu du texte ({GENRES.get(chemin.suffix.lower(), 'Office')}) — la mise en "
+                                      "forme d’origine est conservée à l’export", fontsize=7, color=(0.5, 0.5, 0.5))
+        y = 60
+
+    def ecrire(texte, taille=10, gras=False):
+        nonlocal y
+        police = "hebo" if gras else "helv"
+        mots, ligne = texte.replace("\t", " ").split(" "), ""
+        lignes = []
+        for mot in mots:
+            essai = (ligne + " " + mot).strip()
+            if pymupdf.get_text_length(essai, fontname=police, fontsize=taille) > largeur - 2 * marge and ligne:
+                lignes.append(ligne)
+                ligne = mot
+            else:
+                ligne = essai
+        lignes.append(ligne)
+        for l in lignes:
+            if page is None or y > hauteur - 50:
+                nouvelle_page()
+            page.insert_text((marge, y), l, fontsize=taille, fontname=police)
+            y += taille * 1.45
+        y += 3
+
+    for titre, lignes in blocs_office(chemin):
+        if titre:
+            if page is not None:
+                y += 8
+            ecrire(titre, 11, gras=True)
+        for l in lignes:
+            if l.strip():
+                ecrire(l)
+    if page is None:
+        nouvelle_page()
+        page.insert_text((marge, y), "(document sans texte)", fontsize=10)
+    doc.save(sortie)
+    doc.close()
+    return sortie
+
+
 class Session:
     """Un lot de PDF relus ensemble, avec le moteur d'anonymisation (et sa table) partagé."""
 
@@ -49,6 +171,8 @@ class Session:
         self.bandes = []
         self.modifie = False
         self.exporte = False
+        import tempfile
+        self.dossier_apercus = Path(tempfile.mkdtemp(prefix="anonymiseur_apercus_"))
         self.desactivees = set()   # données laissées visibles partout (gardé pour les documents ajoutés)
         self.manuels = []          # textes masqués « partout » à la main (rejoués sur les documents ajoutés)
 
@@ -71,7 +195,7 @@ class Session:
         compris : un nom vu dans un nouveau document est aussi masqué dans ceux déjà ouverts.
         Ne modifie pas la session : le résultat est appliqué ensuite par integrer() (dans la fenêtre)."""
         anon = self.anon
-        deja_ouverts = {c.resolve() for c in self.chemins}
+        deja_ouverts = {a.source.resolve() for a in self.analyses} | {c.resolve() for c in self.chemins}
         chemins = [Path(c) for c in dict.fromkeys(chemins) if Path(c).resolve() not in deja_ouverts]
         # nombre total de pages, pour afficher l'avancement (l'OCR des scans peut prendre plusieurs minutes)
         pages = []
@@ -92,21 +216,28 @@ class Session:
                     pourcent = (deja + page) * 100 // total
                     progression(f"{pourcent} % — document {i + 1}/{len(chemins)} ({chemin.name}), "
                                 f"page {page + 1}/{n}" + (" : lecture du scan (OCR)" if ocr else ""))
+            genre = GENRES.get(chemin.suffix.lower())
             try:
-                analyse = A.analyser_pdf(chemin, anon, progression=suivi)
-            except Exception:  # noqa: BLE001 — PDF abîmé : lecture de secours, page par page en images
+                if genre:  # Word, Excel, PowerPoint : aperçu du texte, lu comme un PDF
+                    analyse = A.analyser_pdf(apercu_office(chemin, self.dossier_apercus), anon, progression=suivi)
+                else:
+                    analyse = A.analyser_pdf(chemin, anon, progression=suivi)
+            except Exception as e:  # noqa: BLE001 — PDF abîmé : lecture de secours, page par page en images
                 try:
+                    if genre:
+                        raise
                     analyse = A.analyser_pdf(chemin, anon, secours=True)
-                except Exception as e:  # noqa: BLE001
+                except Exception:  # noqa: BLE001
                     self.journal(f"✗ {chemin.name} : illisible ({str(e)[:80]})")
                     continue
+            analyse.source, analyse.genre = chemin, genre or "PDF"
             nouvelles.append(analyse)
             lisibles.append(chemin)
         # 2e passage, une fois TOUS les documents lus : un nom vu dans le 3e document est masqué dans le 1er
         bandes = {}
         for i, analyse in enumerate(self.analyses + nouvelles):
             if progression:
-                progression(f"100 % — comparaison et repérage dans {analyse.chemin.name}")
+                progression(f"100 % — comparaison et repérage dans {analyse.source.name}")
             bandes[i] = A.bandes_pdf(analyse, anon)
         return {"chemins": lisibles, "analyses": nouvelles, "bandes": bandes}
 
@@ -257,8 +388,12 @@ class Session:
         journal = journal or self.journal
         anon = self.anon
         produits = []
+        lignes_table = self.table()
         for doc, analyse in enumerate(self.analyses):
             anon.stats, anon.utilisees = {}, set()
+            if analyse.genre != "PDF":
+                produits.append(self._exporter_office(doc, analyse, lignes_table, anonymiser_nom, journal))
+                continue
             bandes = {}
             for b in self.bandes:
                 if b.doc == doc and b.actif:
@@ -285,6 +420,33 @@ class Session:
         self.exporte, self.modifie = True, False
         return produits
 
+    def _exporter_office(self, doc, analyse, lignes_table, anonymiser_nom, journal):
+        """Word / Excel / PowerPoint : traitement habituel (mise en forme conservée, étiquettes [P1]…), avec les
+        corrections de la relecture : textes ajoutés à la main masqués partout, données laissées visibles exclues."""
+        anon = self.anon
+        forces = list(dict.fromkeys(self.manuels + [(b.valeur, b.type) for b in self.bandes
+                                                    if b.doc == doc and b.actif and b.source == "manuel"]))
+        exclus, partielles = set(), []
+        for ligne in lignes_table:
+            ici = [b for b in self.bandes if b.base == ligne["etiquette"] and b.doc == doc]
+            if ligne["etiquette"] in self.desactivees or (ici and not any(b.actif for b in ici)):
+                exclus |= {A.valeur_normale(v) for v in ligne["valeurs"]}
+            elif ici and not all(b.actif for b in ici):
+                partielles.append(ligne["code"])
+        anon.forces, anon.exclus = forces, exclus
+        try:
+            produit, n, _ = A.traiter_fichier(analyse.source, anon, cle=False, anonymiser_nom=anonymiser_nom)
+        finally:
+            anon.forces, anon.exclus = [], set()
+        A.ecrire_cle(A.chemin_cle(analyse.source, produit.parent), anon)
+        journal(f"✓ {analyse.source.name} → {produit.name} ({n} éléments masqués)")
+        if partielles:
+            journal(f"  ⚠ {analyse.source.name} : {', '.join(partielles)} laissé(s) visible(s) à un seul endroit — "
+                    "impossible dans un document Office, la donnée reste masquée partout dans ce document.")
+        return produit
+
     def fermer(self):
         for a in self.analyses:
             a.fermer()
+        import shutil
+        shutil.rmtree(self.dossier_apercus, ignore_errors=True)

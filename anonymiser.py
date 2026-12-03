@@ -90,6 +90,31 @@ def ville_plausible(texte):
     return not (faux_positif(ville) or mot_du_dictionnaire(premier))
 
 
+MOTS_ENTREPRISE = re.compile(r"(?i)sir[ée]n|siret|\br\.?\s?c\.?\s?s\b|immatricul|registre|identifiant|"
+                             r"identification|n°\s*tva|tva intra|kbis|soci[ée]t[ée]")
+
+
+def numero_entreprise_ok(valeur, texte=None, d=0, f=0):
+    """SIREN / SIRET écrit sans mot-clé juste devant : clé de Luhn exacte, et pas un montant d'un tableau.
+    Dans un bilan, deux montants voisins (« 45 678 » puis « 123 456 ») forment souvent 3 groupes de 3 chiffres
+    dont la clé tombe juste une fois sur dix : sans « SIREN », « RCS »… autour, ce n'est pas un numéro."""
+    if not luhn_ok(valeur):
+        return False
+    if texte is None:
+        return True
+    if MOTS_ENTREPRISE.search(texte[max(0, d - 90):f + 60]):
+        return True
+    if re.search(r"\d[ \u00a0\u202f]$", texte[max(0, d - 2):d]):
+        return False  # suite d'un montant plus grand (« 1 234 567 890 »)
+    # Voisinage (avant et après, lignes et cases comprises) plein de montants : un tableau, pas un numéro
+    autour = texte[max(0, d - 160):d] + " " + texte[f:f + 160]
+    montants = re.findall(r"(?<![\w])\d{1,3}(?:[ \u00a0\u202f.]\d{3})+(?:,\d+)?(?![\w])|(?<![\w])\d{3,}(?![\w])", autour)
+    return len(montants) < 3
+
+
+numero_entreprise_ok.contexte = True
+
+
 def luhn_ok(chiffres: str) -> bool:
     d = [int(c) for c in chiffres if c.isdigit()]
     total = 0
@@ -186,10 +211,10 @@ REGLES = [
     ("NIR", re.compile(r"\b[12] ?\d{2} ?(?:0[1-9]|1[0-2]|[2-9]\d) ?(?:\d{2}|2[AB]) ?\d{3} ?\d{3}(?: ?\d{2})?\b"), nir_ok),
     ("TVA", re.compile(r"\bFR\s?[0-9A-Z]{2}\s?\d{3}\s?\d{3}\s?\d{3}\b"), None),
     # Sans mot-clé : format strict sur une seule ligne, et jamais un montant (pas de décimales autour)
-    ("SIRET", re.compile(r"(?<![\d.,])\d{3} ?\d{3} ?\d{3} ?\d{5}(?![\d]|[.,]\d)"), luhn_ok),
+    ("SIRET", re.compile(r"(?<![\d.,])\d{3} ?\d{3} ?\d{3} ?\d{5}(?![\d]|[.,]\d)"), numero_entreprise_ok),
     # Chiffres écrits un par un dans les cases d'un formulaire (« 9 1 3 8 4 6 8 9 5 0 0 0 2 1 »)
     ("SIRET", re.compile(r"(?<![\d|])(?:\d[ \t|]{1,4}){13}\d(?![\d|])"), luhn_ok),
-    ("SIREN", re.compile(r"(?<![\d.,])(?:\d{9}|\d{3} \d{3} \d{3})(?![\d]|[.,]\d| \d)"), luhn_ok),
+    ("SIREN", re.compile(r"(?<![\d.,])(?:\d{9}|\d{3} \d{3} \d{3})(?![\d]|[.,]\d| \d)"), numero_entreprise_ok),
     # Carte bancaire : groupes de 4 chiffres (ou format Amex 4-6-5)
     ("CARTE", re.compile(r"(?<![\d.,])(?:\d{4}([ \-]?)\d{4}\1\d{4}\1\d{4}(?:\1\d{1,3})?|\d{4}[ \-]?\d{6}[ \-]?\d{5})(?![\d]|[.,]\d)"),
      luhn_ok),
@@ -201,7 +226,7 @@ REGLES = [
     ("TELEPHONE", re.compile(r"(?:(?:\+|00)33 ?(?:\(0\) ?)?|(?<!\d)0)[1-9](?:[ .\-]?\d{2}){4}(?!\d)"), None),
     ("ADRESSE", re.compile(
         r"\b\d{1,4}(?:\s?[-–à]\s?\d{1,4})?(?:\s?(?:bis|ter))?,?[ \t]+(?:rue|avenue|av\.|boulevard|bd|place|chemin|all[ée]e|impasse|route|quai|cours|square|r[ée]sidence|lotissement)"
-        r"\s+[A-Za-zÀ-ÿ'’\- ]{0,50}[A-Za-zÀ-ÿ]",
+        r"[ \t]+[A-Za-zÀ-ÿ'’\- ]{0,50}[A-Za-zÀ-ÿ]",
         re.IGNORECASE), None),
     # Code postal + ville : sur la même ligne, pas dans un tableau de montants (« 112613 Rémunérations »)
     ("CP_VILLE", re.compile(rf"(?<![\d\-–] )(?<![\d.,\-–])\b(?:0[1-9]|[1-8]\d|9[0-8])\d{{3}}[ \t]+{MAJ}{MOT}+"
@@ -304,6 +329,7 @@ FAUX_POSITIFS = {
     "gérant", "gérante", "co-gérant", "cogérant", "secrétaire", "trésorier", "mandataire", "représentant",
     "convenu", "convenue", "arrêté", "registre", "registre du commerce", "registre du commerce et des sociétés",
     # sigles courants (souvent dans les noms de fichiers)
+    "fils", "fille", "filles", "frère", "frères", "soeurs", "sœurs", "associés", "cie",
     "holding", "holdings", "cdi", "cdd", "pv", "ag", "age", "ago", "agm", "ca", "rib", "avis", "bail", "kbis", "dpe", "edl", "cr",
     # vocabulaire des actes de sociétés (souvent écrit en CAPITALES dans les titres)
     "associé", "associée", "associés", "associées", "unique", "décision", "décisions", "collective",
@@ -313,6 +339,10 @@ FAUX_POSITIFS = {
     "lot", "lots", "tantièmes", "tantième", "copropriété", "copropriétaire", "copropriétaires", "observations",
     "utilisateur", "déposé", "paraphe", "sous seing privé", "décret", "loi", "arrêté", "considérant", "vu",
 }
+# Vocabulaire comptable (plan comptable général, bilans, liasses) : jamais un nom (comptable.py)
+from comptable import VOCABULAIRE as _VOCABULAIRE_COMPTABLE  # noqa: E402
+FAUX_POSITIFS |= _VOCABULAIRE_COMPTABLE
+
 try:
     from spacy.lang.fr.stop_words import STOP_WORDS as MOTS_VIDES
 except ImportError:
@@ -339,6 +369,9 @@ VILLES = {
 _FAUX_SANS = None
 
 
+CODE_LIASSE = re.compile(r"[A-H][A-Z]")  # codes de ligne des liasses fiscales (« AA », « BJ », « HN »…)
+
+
 def faux_positif(texte):
     """Vrai si le texte n'est fait que de mots courants (donc pas un nom propre)."""
     global _FAUX_SANS
@@ -350,6 +383,20 @@ def faux_positif(texte):
     mots = re.findall(r"[\wÀ-ÿ'’-]+", t)
     # sans tenir compte des accents : « associe » (nom de fichier) = « associé »
     return not mots or all(sans_accents(m) in _FAUX_SANS or len(m) < 2 or m.isdigit() for m in mots)
+
+
+def valeur_normale(texte):
+    """Forme comparable d'une valeur : sans accents, minuscules, espaces simples."""
+    return re.sub(r"\s+", " ", sans_accents(texte).lower()).strip(" .,;:()«»\"'")
+
+
+def chercher_valeur(texte, valeur):
+    """Positions de « valeur » dans le texte (sans tenir compte des accents, de la casse ni des espaces)."""
+    mots = sans_accents(valeur).split()
+    if not mots:
+        return []
+    motif = r"\s+".join(re.escape(m) for m in mots)
+    return [m.span() for m in re.finditer(rf"(?<!\w){motif}(?!\w)", sans_accents(texte), re.IGNORECASE)]
 
 
 def sans_accents(texte):
@@ -497,7 +544,13 @@ class Anonymiseur:
             for m in motif.finditer(texte):
                 groupe = "v" if "v" in motif.groupindex else 0
                 d, f = m.span(groupe)
-                if (valider is None or valider(m.group(groupe))) and libre(d, f):
+                if valider is None:
+                    valide = True
+                elif getattr(valider, "contexte", False):  # contrôle qui regarde aussi le texte autour
+                    valide = valider(m.group(groupe), texte, d, f)
+                else:
+                    valide = valider(m.group(groupe))
+                if valide and libre(d, f):
                     zones.append((d, f, type_))
 
         if self.nlp and texte.strip():
@@ -537,9 +590,9 @@ class Anonymiseur:
                 while toks and not (commence_maj(toks[-1].text) or toks[-1].text[:1].isdigit()):
                     toks.pop()
                 # … et les mots courants / numéros au bord (« Lot 53 - Dubois » -> « Dubois »)
-                while len(toks) > 1 and faux_positif(toks[0].text):
+                while len(toks) > 1 and (faux_positif(toks[0].text) or CODE_LIASSE.fullmatch(toks[0].text)):
                     toks.pop(0)
-                while len(toks) > 1 and faux_positif(toks[-1].text):
+                while len(toks) > 1 and (faux_positif(toks[-1].text) or CODE_LIASSE.fullmatch(toks[-1].text)):
                     toks.pop()
                 if not toks:
                     continue
@@ -599,6 +652,15 @@ class Anonymiseur:
                 for m in re.finditer(rf"(?<!\d){motif}(?!\d)", texte):
                     if libre(m.start(), m.end()):
                         zones.append((m.start(), m.end(), type_))
+
+        # Corrections de la relecture : textes à masquer partout (ajoutés à la main)…
+        for valeur, type_ in getattr(self, "forces", ()):
+            for d, f in chercher_valeur(texte, valeur):
+                if libre(d, f):
+                    zones.append((d, f, type_))
+        # … et données laissées visibles (jamais masquées dans ce document)
+        if getattr(self, "exclus", None):
+            zones = [z for z in zones if valeur_normale(texte[z[0]:z[1]]) not in self.exclus]
 
         # Alertes « données sensibles » (hors passages déjà masqués, ex. « VALORIS SANTÉ »)
         for m in ALERTES.finditer(texte):
@@ -1134,7 +1196,10 @@ def traiter_xlsx(chemin, anon, sortie):
                     a_masquer.append((c, type_, valeur))
 
     # Colonnes de données personnelles : la valeur entière est remplacée, même un simple numéro
+    exclus = getattr(anon, "exclus", None) or set()
     for c, type_, valeur in a_masquer:
+        if valeur_normale(valeur) in exclus:
+            continue
         etiquette = anon._etiquette(type_, valeur)
         anon.compter(type_)
         if type_ in ("PERSONNE", "ORGANISATION") and " " in valeur:
@@ -1658,6 +1723,7 @@ class AnalysePDF:
 
     def __init__(self, chemin, pymupdf, src, secours):
         self.chemin, self.pymupdf, self.src, self.secours = Path(chemin), pymupdf, src, secours
+        self.source, self.genre = self.chemin, "PDF"  # document d'origine (un Word… pour un aperçu)
         self.scans, self.mots = set(), {}
         self.non_lues, self.par_couche, self.images_lues = [], [], 0
 
