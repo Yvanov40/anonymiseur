@@ -23,93 +23,75 @@ def hexa(rvb):
     return "#%02x%02x%02x" % tuple(rvb)
 
 
-class Lecteur(tk.Toplevel):
-    def __init__(self, app, session):
-        super().__init__(app.racine)
-        self.app, self.session, self.th = app, session, app.th
-        th = self.th
-        self.title("Relecture — Anonymiseur")
-        self.configure(bg=th.fond)
-        try:
-            import interface
-            interface.barre_titre(self, th.sombre)
-        except Exception:  # noqa: BLE001
-            pass
-        largeur = min(px(1500), self.winfo_screenwidth() - px(40))
-        hauteur = min(px(950), self.winfo_screenheight() - px(80))
-        self.geometry(f"{largeur}x{hauteur}+{px(20)}+{px(20)}")
-        self.minsize(px(980), px(600))
-        self.protocol("WM_DELETE_WINDOW", self.fermer)
+class Espace(tk.Frame):
+    """Écran principal de l'Anonymiseur : documents à gauche, pages au centre (zone de dépôt quand rien
+    n'est ouvert), table de correspondance et Suivi à droite. La relecture (app.session) peut être vide."""
 
+    def __init__(self, parent, app):
+        self.app, self.th = app, app.th
+        super().__init__(parent, bg=self.th.fond)
         import pymupdf
         self.pymupdf = pymupdf
-        # documents ouverts en lecture seule pour l'affichage (l'export rouvre ses propres copies)
-        self.affichage = [pymupdf.open(a.chemin) for a in session.analyses]
+        self.session = None
+        self.affichage = []     # documents ouverts en lecture seule pour l'affichage (l'export rouvre des copies)
         self.doc = 0
         self.zoom = 1.0
         self.voir_dessous = tk.BooleanVar(value=False)
         self.images = {}        # (doc, page, échelle) -> PhotoImage
         self.positions = []     # [(y haut, y bas, x gauche, échelle)] des pages du document affiché
+        self.hauteur_totale = 1
         self.depart = None      # début d'un glissement (sélection)
         self.filtre = tk.StringVar()
         self.filtre.trace_add("write", lambda *a: self.remplir_table())
         self.parcours = {}      # étiquette -> rang de la prochaine occurrence à montrer
-        self.occupe = False     # analyse de documents ajoutés en cours
-
+        self.occupe = False     # analyse de documents en cours
         self.construire()
-        self.after(50, self.mise_en_page)
+        if app.session is not None:
+            self.attacher(app.session)
+        else:
+            self.after(50, self.mise_en_page)
+
+    @property
+    def vide(self):
+        return self.session is None or not self.session.analyses
+
+    def statut(self, texte):
+        self.app.afficher_etat(texte)
 
     # ------------------------------------------------------------ construction
 
     def construire(self):
         th = self.th
-        # Bandeau
-        haut = tk.Frame(self, bg=th.fond)
-        haut.pack(fill="x", padx=px(16), pady=(px(12), px(4)))
-        tk.Label(haut, text="Relecture", bg=th.fond, fg=th.texte, font=th.f(16, "bold")).pack(side="left")
-        tk.Label(haut, text="   Glissez sur un texte pour le masquer · Cliquez sur une bande pour la retirer · "
-                            "Glissez sur une zone vide pour masquer un logo ou une signature",
-                 bg=th.fond, fg=th.discret, font=th.f(9)).pack(side="left", pady=(px(4), 0))
-
-        bas = tk.Frame(self, bg=th.fond)
-        bas.pack(fill="x", side="bottom", padx=px(16), pady=(px(4), px(12)))
-        self.etat = tk.Label(bas, text="", bg=th.fond, fg=th.discret, font=th.f(9), anchor="w")
-        self.etat.pack(side="left", fill="x", expand=True)
-        Bouton(bas, th, "Exporter les documents", self.exporter, "plein", icone="✔").pack(side="right")
-        Bouton(bas, th, "Fermer", self.fermer, "fantome").pack(side="right", padx=(0, px(8)))
-
-        corps = tk.Frame(self, bg=th.fond)
-        corps.pack(fill="both", expand=True, padx=px(8))
-
         # Colonne gauche : documents
-        gauche = Carte(corps, th, marge=4)
+        gauche = Carte(self, th, marge=4)
         gauche.pack(side="left", fill="y")
         tk.Label(gauche.interieur, text="Documents", bg=th.carte, fg=th.texte, font=th.f(10, "bold"),
                  anchor="w").pack(fill="x", pady=(0, px(6)))
-        Bouton(gauche.interieur, th, "Ajouter des documents", self.choisir_fichiers, "doux", petit=True, largeur=180,
-               icone="＋").pack(side="bottom", fill="x", pady=(px(8), 0))
-        self.aide_depot = tk.Label(gauche.interieur, text="PDF, Word, Excel, PowerPoint :\nou glissez-les sur cette fenêtre", bg=th.carte,
-                                   fg=th.discret, font=th.f(8), justify="center")
+        self.aide_depot = tk.Label(gauche.interieur, text="Glissez des documents\nn’importe où sur la fenêtre",
+                                   bg=th.carte, fg=th.discret, font=th.f(8), justify="center")
         self.aide_depot.pack(side="bottom", fill="x")
         self.liste_docs = tk.Frame(gauche.interieur, bg=th.carte, width=px(190))
         self.liste_docs.pack(fill="y", expand=True)
 
-        # Colonne droite : table de correspondance
-        droite = Carte(corps, th, marge=6)
+        # Colonne droite : table de correspondance, puis Suivi
+        droite = tk.Frame(self, bg=th.fond, width=px(380))
         droite.pack(side="right", fill="y")
-        droite.interieur.configure(width=px(360))
-        tete = tk.Frame(droite.interieur, bg=th.carte)
+        droite.pack_propagate(False)
+        carte_table = Carte(droite, th, marge=6)
+        carte_table.pack(fill="both", expand=True)
+        tete = tk.Frame(carte_table.interieur, bg=th.carte)
         tete.pack(fill="x")
         tk.Label(tete, text="Table de correspondance", bg=th.carte, fg=th.texte, font=th.f(11, "bold"),
                  anchor="w").pack(fill="x")
-        self.resume = tk.Label(tete, text="", bg=th.carte, fg=th.discret, font=th.f(9), anchor="w", justify="left")
+        self.resume = tk.Label(tete, text="", bg=th.carte, fg=th.discret, font=th.f(9), anchor="w", justify="left",
+                               wraplength=px(330))
         self.resume.pack(fill="x")
         recherche = tk.Entry(tete, textvariable=self.filtre, bg=th.carte_haute, fg=th.texte, relief="flat",
                              insertbackground=th.texte, font=th.f(10), highlightthickness=1,
                              highlightbackground=th.bordure, highlightcolor=th.accent)
         recherche.pack(fill="x", pady=(px(8), px(6)), ipady=px(4))
         self._indication(recherche, "Rechercher un nom, un code…")
-        cadre = tk.Frame(droite.interieur, bg=th.carte)
+        cadre = tk.Frame(carte_table.interieur, bg=th.carte)
         cadre.pack(fill="both", expand=True)
         self.toile_table = tk.Canvas(cadre, bg=th.carte, highlightthickness=0, width=px(340))
         defil = ttk.Scrollbar(cadre, command=self.toile_table.yview)
@@ -120,9 +102,12 @@ class Lecteur(tk.Toplevel):
         fen = self.toile_table.create_window(0, 0, window=self.table, anchor="nw")
         self.table.bind("<Configure>", lambda e: self.toile_table.configure(scrollregion=self.toile_table.bbox("all")))
         self.toile_table.bind("<Configure>", lambda e: self.toile_table.itemconfigure(fen, width=e.width))
+        carte_suivi = Carte(droite, th, marge=2)
+        carte_suivi.pack(fill="x", pady=(px(2), 0))
+        self.app.construire_suivi(carte_suivi.interieur)
 
         # Centre : pages
-        centre = Carte(corps, th, marge=2)
+        centre = Carte(self, th, marge=2)
         centre.pack(side="left", fill="both", expand=True)
         outils = tk.Frame(centre.interieur, bg=th.carte)
         outils.pack(fill="x", pady=(0, px(6)))
@@ -132,7 +117,7 @@ class Lecteur(tk.Toplevel):
         self.lib_zoom = tk.Label(outils, text="100 %", bg=th.carte, fg=th.discret, font=th.f(9), width=6)
         self.lib_zoom.pack(side="right")
         Bouton(outils, th, "−", lambda: self.zoomer(1 / 1.2), "neutre", petit=True).pack(side="right")
-        Interrupteur(outils, th, "Voir le texte sous les bandes", self.voir_dessous,
+        Interrupteur(outils, th, "Voir sous les bandes", self.voir_dessous,
                      commande=self.redessiner_bandes).pack(side="right", padx=(0, px(16)))
         cadre = tk.Frame(centre.interieur, bg=th.carte)
         cadre.pack(fill="both", expand=True)
@@ -153,12 +138,12 @@ class Lecteur(tk.Toplevel):
         self.remplir_docs()
         self.remplir_table()
         self.activer_depot([self, self.toile, self.liste_docs, gauche.interieur, self.toile_table, self.table,
-                            droite.interieur, centre.interieur])
+                            carte_table.interieur, centre.interieur])
 
     # ------------------------------------------------------------ ajout de documents
 
     def activer_depot(self, widgets):
-        """Glisser des PDF n'importe où sur la fenêtre : ils sont ajoutés et comparés automatiquement."""
+        """Glisser des documents n'importe où : ils sont ajoutés et comparés automatiquement."""
         try:
             from tkinterdnd2 import DND_FILES
         except ImportError:
@@ -167,16 +152,16 @@ class Lecteur(tk.Toplevel):
             try:
                 w.drop_target_register(DND_FILES)
                 w.dnd_bind("<<Drop>>", lambda e: self.ajouter_fichiers(self.tk.splitlist(e.data)))
-                w.dnd_bind("<<DropEnter>>", lambda e: self.etat.configure(
-                    text="Lâchez les PDF : ils seront ajoutés et comparés avec les documents ouverts."))
+                w.dnd_bind("<<DropEnter>>", lambda e: self.statut(
+                    "Lâchez les documents : ils seront ajoutés et comparés avec ceux déjà ouverts."))
             except Exception:  # noqa: BLE001 — glisser-déposer indisponible : le bouton reste
                 pass
 
     def choisir_fichiers(self):
         from tkinter import filedialog
         fichiers = filedialog.askopenfilenames(
-            parent=self, title="Ajouter des documents à la relecture",
-            filetypes=[("PDF, Word, Excel, PowerPoint", "*.pdf *.docx *.doc *.xlsx *.xlsm *.xls *.pptx *.pptm *.ppt"),
+            parent=self, title="Ajouter des documents",
+            filetypes=[("Documents pris en charge", " ".join("*" + e for e in sorted(R.EXTENSIONS))),
                        ("Tous les fichiers", "*.*")])
         if fichiers:
             self.ajouter_fichiers(fichiers)
@@ -184,39 +169,75 @@ class Lecteur(tk.Toplevel):
     def ajouter_fichiers(self, chemins):
         import re
         from pathlib import Path
-        if self.occupe:
-            self.etat.configure(text="Une analyse est déjà en cours : patientez quelques instants.")
+        if self.app.moteur_ko:
+            self.app.ecrire("✗ Documents non traités : l’outil n’est pas complètement installé (voir plus haut).")
             return
-        ouverts = {a.source.resolve() for a in self.session.analyses}
-        pdfs, ignores = [], 0
+        if self.occupe:
+            self.statut("Une analyse est déjà en cours : patientez quelques instants.")
+            return
+        ouverts = {a.source.resolve() for a in self.session.analyses} if self.session else set()
+        nouveaux, ignores = [], []
         for c in map(Path, chemins):
+            if not c.exists():
+                self.app.ecrire(f"✗ {c.name or c} : fichier introuvable sur le disque. S’il vient d’un e-mail, "
+                                "d’un zip ou du navigateur, enregistrez-le d’abord dans un dossier.")
+                continue
             for f in (sorted(x for x in c.rglob("*") if x.suffix.lower() in R.EXTENSIONS) if c.is_dir() else [c]):
-                if (f.suffix.lower() not in R.EXTENSIONS or not f.exists() or f.name.startswith("~$")
-                        or re.search(r"_(caviarde|anonymise)(_INCOMPLET)?$", f.stem)):
-                    ignores += 1
-                elif f.resolve() in ouverts:
-                    ignores += 1
-                elif f not in pdfs:
-                    pdfs.append(f)
-        if not pdfs:
-            self.etat.configure(text="Rien à ajouter : seuls les PDF, Word, Excel et PowerPoint d’origine, pas encore "
-                                     "ouverts, sont ajoutés.")
+                if f.name == A.NOM_CLE:
+                    self.app.ecrire(f"✗ {f.name} : c’est la clé de pseudonymes, elle n’est jamais anonymisée.")
+                elif f.suffix.lower() not in R.EXTENSIONS:
+                    self.app.ecrire(f"✗ {f.name} : format non pris en charge.")
+                elif (f.name.startswith("~$") or A.DOSSIER_RESULTATS in f.parts
+                      or re.search(r"_(caviarde|anonymise|clair)(_INCOMPLET)?$", f.stem)):
+                    ignores.append(f)
+                elif f.resolve() not in ouverts and f not in nouveaux:
+                    nouveaux.append(f)
+        if ignores:
+            self.app.ecrire(f"{len(ignores)} fichier(s) ignoré(s) : résultats déjà produits par l’outil ou fichiers "
+                            "temporaires. Déposez les originaux.", "info")
+        if not nouveaux:
+            self.statut("Rien de nouveau à ajouter.")
             return
         self.occupe = True
         self.configure(cursor="watch")
-        self.etat.configure(text=f"Analyse de {len(pdfs)} document(s) ajouté(s) et comparaison avec ceux déjà ouverts…")
-        self.app.travaux.put(("ajouter_relecture", (self.session, pdfs), None))
+        self.statut(f"Analyse de {len(nouveaux)} document(s)…")
+        self.app.ecrire(f"{len(nouveaux)} document(s) ajouté(s) : analyse en cours…", "info")
+        if self.session is None:
+            self.app.travaux.put(("relire", nouveaux, self.app.options()))
+        else:
+            self.app.travaux.put(("ajouter_relecture", (self.session, nouveaux), self.app.options()))
+        self.dessiner()
+
+    def attacher(self, session):
+        """Relecture prête (première analyse terminée) : documents affichés, table remplie."""
+        self.session = session
+        for d in self.affichage:
+            d.close()
+        self.affichage = [self.pymupdf.open(a.chemin) for a in session.analyses]
+        self.doc = min(self.doc, max(0, len(self.affichage) - 1))
+        self.occupe = False
+        self.configure(cursor="")
+        self.images.clear()
+        self.remplir_docs()
+        self.remplir_table()
+        self.mise_en_page()
 
     def progression(self, texte):
         if self.occupe:
-            self.etat.configure(text=f"Ajout en cours — {texte}")
+            self.statut(f"Analyse en cours — {texte}")
+
+    def analyse_echouee(self):
+        self.occupe = False
+        self.configure(cursor="")
+        self.dessiner()
 
     def ajout_termine(self, preparation):
         """Résultat de l'analyse en arrière-plan : appliqué ici (les corrections déjà faites sont gardées)."""
         self.occupe = False
         self.configure(cursor="")
         if preparation is None:
-            self.etat.configure(text="L’ajout n’a pas abouti (voir le Suivi de la fenêtre principale).")
+            self.statut("L’ajout n’a pas abouti (voir le Suivi).")
+            self.dessiner()
             return
         avant = len(self.session.analyses)
         n, anciennes = self.session.integrer(preparation)
@@ -230,7 +251,7 @@ class Lecteur(tk.Toplevel):
         message = f"✓ {len(self.session.analyses) - avant} document(s) ajouté(s) : {n} nouvelle(s) bande(s)"
         if anciennes:
             message += f", dont {anciennes} dans les documents déjà ouverts (noms trouvés dans les nouveaux)"
-        self.etat.configure(text=message + ".")
+        self.statut(message + ".")
         self.app.ecrire(message + ".")
 
     def _indication(self, champ, texte):
@@ -256,6 +277,10 @@ class Lecteur(tk.Toplevel):
         th = self.th
         for w in self.liste_docs.winfo_children():
             w.destroy()
+        if self.vide:
+            tk.Label(self.liste_docs, text="Aucun document ouvert", bg=th.carte, fg=th.discret, font=th.f(9)).pack(
+                fill="x", pady=px(10))
+            return
         for i, analyse in enumerate(self.session.analyses):
             n = sum(1 for b in self.session.bandes if b.doc == i and b.actif)
             actif = i == self.doc
@@ -285,6 +310,12 @@ class Lecteur(tk.Toplevel):
         """Place les pages du document affiché les unes sous les autres, à l'échelle du zoom."""
         c = self.toile
         l = max(200, c.winfo_width())
+        if self.vide:
+            self.positions = []
+            c.configure(scrollregion=(0, 0, l, max(1, c.winfo_height())))
+            self.titre_doc.configure(text="Relecture")
+            self.dessiner()
+            return
         doc = self.affichage[self.doc]
         largeur_max = max(p.rect.width for p in doc) if len(doc) else 595
         echelle = (l - px(40)) / largeur_max * self.zoom
@@ -333,6 +364,9 @@ class Lecteur(tk.Toplevel):
         """Dessine les pages visibles (rendu à la demande) et leurs bandes."""
         c = self.toile
         c.delete("all")
+        if self.vide:
+            self.dessiner_accueil()
+            return
         doc = self.affichage[self.doc]
         visibles = self.pages_visibles()
         for i in visibles:
@@ -352,13 +386,16 @@ class Lecteur(tk.Toplevel):
             c.create_text(x0 + doc[i].rect.width * echelle - 4, y1 + 2, anchor="ne",
                           text=f"page {i + 1}/{len(doc)}", fill=self.th.discret, font=self.th.f(8))
         self.redessiner_bandes(visibles)
-        n = sum(1 for b in self.session.bandes if b.actif)
-        self.etat.configure(text=f"{n} bande(s) dans {len(self.session.analyses)} document(s)"
-                                 + (" · modifications non exportées" if self.session.modifie else ""))
+        if not self.occupe:
+            n = sum(1 for b in self.session.bandes if b.actif)
+            self.statut(f"{n} bande(s) dans {len(self.session.analyses)} document(s)"
+                        + (" · modifications non exportées" if self.session.modifie else ""))
 
     def redessiner_bandes(self, visibles=None):
         c = self.toile
         c.delete("bande")
+        if self.vide:
+            return
         visibles = self.pages_visibles() if visibles is None else visibles
         dessous = self.voir_dessous.get()
         for k, b in enumerate(self.session.bandes):
@@ -417,9 +454,14 @@ class Lecteur(tk.Toplevel):
         return None
 
     def appui(self, e):
+        if self.vide:
+            self.depart = None
+            if not self.occupe:
+                self.choisir_fichiers()
+            return
         if self.occupe:
             self.depart = None
-            self.etat.configure(text="Analyse des documents ajoutés en cours : les corrections reprennent juste après.")
+            self.statut("Analyse des documents ajoutés en cours : les corrections reprennent juste après.")
             return
         x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         self.depart = (x, y)
@@ -448,7 +490,7 @@ class Lecteur(tk.Toplevel):
         debut, fin = self.point_page(x0, min(y0, y) + 1), self.point_page(x, max(y0, y) - 1)
         if debut is None or fin is None or debut[0] != fin[0]:
             self.toile.delete("selection")
-            self.etat.configure(text="Sélection impossible : restez sur une seule page.")
+            self.statut("Sélection impossible : restez sur une seule page.")
             return
         page = debut[0]
         rect = (min(debut[1], fin[1]), min(debut[2], fin[2]), max(debut[1], fin[1]), max(debut[2], fin[2]))
@@ -541,7 +583,7 @@ class Lecteur(tk.Toplevel):
     def masquer_partout(self, texte, type_):
         n = self.session.masquer_partout(texte, type_)
         self.apres_changement()
-        self.etat.configure(text=f"« {self._court(texte, 40)} » masqué à {n} endroit(s), dans tous les documents.")
+        self.statut(f"« {self._court(texte, 40)} » masqué à {n} endroit(s), dans tous les documents.")
 
     def masquer_ici(self, page, mots):
         self.session.masquer_ici(self.doc, page, mots)
@@ -559,6 +601,10 @@ class Lecteur(tk.Toplevel):
         th = self.th
         for w in self.table.winfo_children():
             w.destroy()
+        if self.vide:
+            self.resume.configure(text="Les données repérées apparaîtront ici, avec leur code\n(même code dans tous "
+                                       "les documents).")
+            return
         filtre = self.filtre.get().strip().lower()
         if filtre == getattr(self, "_texte_indication", "").lower():
             filtre = ""
@@ -633,30 +679,82 @@ class Lecteur(tk.Toplevel):
         b = occ[rang]
         self.ouvrir(b.doc)
         self.montrer(b.page, b.y0, bande=b)
-        self.etat.configure(text=f"{A.code_de(etiquette)} : endroit {rang + 1} sur {len(occ)} — "
-                                 f"{self.session.analyses[b.doc].source.name}, page {b.page + 1}")
+        self.statut(f"{A.code_de(etiquette)} : endroit {rang + 1} sur {len(occ)} — "
+                    f"{self.session.analyses[b.doc].source.name}, page {b.page + 1}")
+
+    # ------------------------------------------------------------ accueil (aucun document)
+
+    def dessiner_accueil(self):
+        """Zone de dépôt au centre quand aucun document n'est ouvert."""
+        th, c = self.th, self.toile
+        l, h = c.winfo_width(), c.winfo_height()
+        if l < 50 or h < 50:
+            return
+        k = px(1000) / 1000
+        cx, cy = l / 2, h / 2 - 40 * k
+        r = px(max(8, th.rayon))
+        x0, y0, x1, y1 = cx - 260 * k, cy - 150 * k, cx + 260 * k, cy + 190 * k
+        points = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
+                  x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+        c.create_polygon(points, smooth=True, fill=th.carte_haute, outline=theme.melange(th.accent, th.carte, 0.45),
+                         dash=(8, 5), width=max(1, round(2 * k)))
+        if self.occupe:
+            c.create_text(cx, cy - 10 * k, text="Analyse en cours…", fill=th.texte, font=th.f(15, "bold"))
+            c.create_text(cx, cy + 20 * k, text="L’avancement s’affiche en bas de la fenêtre.", fill=th.discret,
+                          font=th.f(10))
+            return
+        self._page_accueil = theme.photo(theme.image_carte(int(70 * k), int(88 * k), th, th.carte, th.carte_haute,
+                                                           ombre=True, rayon=6))
+        c.create_image(cx, cy - 72 * k, image=self._page_accueil)
+        lignes = [(0, 30, th.bordure), (0, 40, th.bordure), (22, 40, th.accent), (0, 34, th.bordure),
+                  (0, 16, th.second), (20, 40, th.bordure), (0, 28, th.rouge)]
+        for i, (a, b, couleur) in enumerate(lignes):
+            yy = cy - 96 * k + i * 8 * k
+            c.create_rectangle(cx + (a - 20) * k, yy, cx + (b - 20) * k, yy + 4 * k, fill=couleur, outline="")
+        c.create_text(cx, cy + 20 * k, text="Déposez vos documents ici", fill=th.texte, font=th.f(16, "bold"))
+        c.create_text(cx, cy + 50 * k, text=f"ou cliquez pour les choisir, ou {'⌘' if MAC else 'Ctrl+'}V",
+                      fill=th.discret, font=th.f(10))
+        c.create_text(cx, cy + 78 * k, text="PDF · Word · Excel · PowerPoint · images · texte", fill=th.accent,
+                      font=th.f(10, "bold"))
+        c.create_text(cx, cy + 112 * k, width=440 * k, justify="center", fill=th.discret, font=th.f(9),
+                      text="Les documents s’ouvrent ensemble avec le caviardage proposé : corrigez en direct, "
+                           "puis « Exporter ». Même personne = même code dans tous les documents.")
 
     # ------------------------------------------------------------ export, fermeture
 
     def exporter(self):
-        if self.occupe:
-            self.etat.configure(text="Attendez la fin de l’analyse des documents ajoutés avant d’exporter.")
+        if self.vide:
+            self.statut("Aucun document à exporter : ajoutez d’abord des documents.")
             return
-        self.etat.configure(text="Export en cours…")
+        if self.occupe:
+            self.statut("Attendez la fin de l’analyse avant d’exporter.")
+            return
+        self.statut("Export en cours…")
         self.app.travaux.put(("exporter_relecture", self.session, None))
 
     def export_termine(self, produits):
         if produits:
-            self.etat.configure(text=f"✓ {len(produits)} document(s) anonymisé(s) dans « {A.DOSSIER_RESULTATS} ». "
-                                     "Vous pouvez continuer à corriger puis exporter de nouveau.")
+            self.statut(f"✓ {len(produits)} document(s) anonymisé(s) dans « {A.DOSSIER_RESULTATS} ». "
+                        "Vous pouvez continuer à corriger puis exporter de nouveau.")
 
-    def fermer(self):
-        if self.session.modifie and not messagebox.askyesno(
-                "Relecture", "Des corrections n’ont pas été exportées. Fermer quand même ?", parent=self):
+    def tout_fermer(self, confirmer=True):
+        """Ferme tous les documents (nouvelle relecture)."""
+        if self.vide or self.occupe:
+            return
+        if confirmer and self.session.modifie and not messagebox.askyesno(
+                "Anonymiseur", "Des corrections n’ont pas été exportées. Tout fermer quand même ?", parent=self):
             return
         for d in self.affichage:
             d.close()
+        self.affichage = []
         self.session.fermer()
-        if getattr(self.app, "lecteur", None) is self:
-            self.app.lecteur = None
-        self.destroy()
+        self.session = self.app.session = None
+        self.doc, self.parcours = 0, {}
+        self.images.clear()
+        self.remplir_docs()
+        self.remplir_table()
+        self.mise_en_page()
+        self.statut("Prêt : déposez de nouveaux documents.")
+
+
+Lecteur = Espace  # ancien nom

@@ -10,8 +10,10 @@ import anonymiser as A
 
 # Documents Office relus avec les PDF : aperçu du texte dans le lecteur, export dans le format d'origine
 GENRES = {".docx": "Word", ".doc": "Word", ".xlsx": "Excel", ".xlsm": "Excel", ".xls": "Excel",
-          ".pptx": "PowerPoint", ".pptm": "PowerPoint", ".ppt": "PowerPoint"}
-EXTENSIONS = {".pdf"} | set(GENRES)
+          ".pptx": "PowerPoint", ".pptm": "PowerPoint", ".ppt": "PowerPoint",
+          ".txt": "Texte", ".md": "Texte", ".csv": "Texte"}
+IMAGES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+EXTENSIONS = {".pdf"} | set(GENRES) | IMAGES
 
 TYPES_MANUELS = [("PERSONNE", "Personne"), ("ORGANISATION", "Société / organisation"), ("ADRESSE", "Adresse"),
                  ("REFERENCE", "Référence / numéro"), ("AUTRE", "Autre donnée")]
@@ -48,6 +50,20 @@ def _texte_xml(element):
     return "".join(t.text or "" for t in element.iter() if isinstance(t.tag, str) and t.tag.endswith("}t"))
 
 
+def valeur_cellule(v):
+    """Valeur Excel lisible : date « 03/12/2026 », nombre sans « .0 » ni décimales parasites."""
+    import datetime
+    if isinstance(v, datetime.datetime):
+        return v.strftime("%d/%m/%Y") + ("" if (v.hour, v.minute) == (0, 0) else v.strftime(" %H:%M"))
+    if isinstance(v, datetime.date):
+        return v.strftime("%d/%m/%Y")
+    if isinstance(v, float):
+        if v.is_integer():
+            return str(int(v))
+        return f"{v:.6f}".rstrip("0").rstrip(".")
+    return str(v)
+
+
 def blocs_office(chemin):
     """Texte d'un document Office, dans l'ordre, pour l'aperçu : [(titre ou None, [lignes])]."""
     chemin = Path(chemin)
@@ -56,7 +72,12 @@ def blocs_office(chemin):
         chemin = A.convertir_ancien_format(chemin)  # via Word / Excel / PowerPoint installé
         ext = chemin.suffix.lower()
     blocs = []
-    if ext == ".docx":
+    if ext in (".txt", ".md", ".csv"):
+        texte = chemin.read_text(encoding="utf-8", errors="replace")
+        if ext == ".csv":
+            texte = texte.replace(";", "  |  ")
+        blocs.append((None, texte.splitlines()))
+    elif ext == ".docx":
         import docx
         d = docx.Document(str(chemin))
         for section in d.sections[:1]:
@@ -86,7 +107,7 @@ def blocs_office(chemin):
                 if i >= 3000:
                     lignes.append("… (suite de l’onglet non affichée dans l’aperçu, mais traitée à l’export)")
                     break
-                cellules = [str(v) for v in valeurs if v is not None and str(v).strip()]
+                cellules = [valeur_cellule(v) for v in valeurs if v is not None and str(v).strip()]
                 if cellules:
                     lignes.append("  |  ".join(cellules))
             blocs.append((f"Onglet « {feuille.title} »", lignes))
@@ -126,17 +147,20 @@ def apercu_office(chemin, dossier):
 
     def ecrire(texte, taille=10, gras=False):
         nonlocal y
+        import re
         police = "hebo" if gras else "helv"
-        mots, ligne = texte.replace("\t", " ").split(" "), ""
         lignes = []
-        for mot in mots:
-            essai = (ligne + " " + mot).strip()
-            if pymupdf.get_text_length(essai, fontname=police, fontsize=taille) > largeur - 2 * marge and ligne:
-                lignes.append(ligne)
-                ligne = mot
-            else:
-                ligne = essai
-        lignes.append(ligne)
+        # Retours à la ligne dans une cellule ou une zone de texte (Entrée, Maj+Entrée…) : vraies lignes
+        for morceau in re.split(r"[\r\n\v\x0b\x0c\u2028\u2029]+", texte):
+            mots, ligne = morceau.replace("\t", " ").split(" "), ""
+            for mot in mots:
+                essai = (ligne + " " + mot).strip()
+                if pymupdf.get_text_length(essai, fontname=police, fontsize=taille) > largeur - 2 * marge and ligne:
+                    lignes.append(ligne)
+                    ligne = mot
+                else:
+                    ligne = essai
+            lignes.append(ligne)
         for l in lignes:
             if page is None or y > hauteur - 50:
                 nouvelle_page()
@@ -155,6 +179,28 @@ def apercu_office(chemin, dossier):
     if page is None:
         nouvelle_page()
         page.insert_text((marge, y), "(document sans texte)", fontsize=10)
+    doc.save(sortie)
+    doc.close()
+    return sortie
+
+
+def apercu_image(chemin, dossier):
+    """PDF d'aperçu d'une image (une page par image, plusieurs pour un TIFF multipage), lu par OCR."""
+    import io
+    import pymupdf
+    from PIL import Image, ImageSequence
+    chemin = Path(chemin)
+    sortie = Path(dossier) / (chemin.name + ".apercu.pdf")
+    doc = pymupdf.open()
+    with Image.open(chemin) as img:
+        for cadre in ImageSequence.Iterator(img):
+            image = cadre.convert("RGB")
+            largeur = 595
+            hauteur = largeur * image.height / max(1, image.width)
+            tampon = io.BytesIO()
+            image.save(tampon, "PNG")
+            page = doc.new_page(width=largeur, height=hauteur)
+            page.insert_image(page.rect, stream=tampon.getvalue())
     doc.save(sortie)
     doc.close()
     return sortie
@@ -179,16 +225,18 @@ class Session:
     # ------------------------------------------------------------ analyse
 
     def analyser(self, progression=None):
-        """Première ouverture : clé du dossier chargée, puis lecture et comparaison de tous les documents."""
-        anon = self.anon
-        anon.alertes, anon.page, anon.stats, anon.utilisees = {}, None, {}, set()
-        # Clé du dossier du premier document : mêmes étiquettes que lors des traitements précédents
-        cle = A.chemin_cle(self.chemins[0], self.chemins[0].parent / A.DOSSIER_RESULTATS)
-        donnees = A.lire_cle(cle)
-        anon.charger_table(donnees["table"], donnees.get("alias"), donnees.get("onglets"))
-        anon.originaux = {k: v["valeur"] for k, v in donnees["etiquettes"].items()}
+        """Première ouverture : lecture et comparaison de tous les documents donnés à la création."""
         chemins, self.chemins = self.chemins, []
         self.integrer(self.preparer_ajout(chemins, progression))
+
+    def _charger_cle(self, premier):
+        """Clé du dossier du premier document : mêmes étiquettes que lors des traitements précédents."""
+        anon = self.anon
+        anon.alertes, anon.page, anon.stats, anon.utilisees = {}, None, {}, set()
+        donnees = A.lire_cle(A.chemin_cle(premier, Path(premier).parent / A.DOSSIER_RESULTATS))
+        anon.charger_table(donnees["table"], donnees.get("alias"), donnees.get("onglets"))
+        anon.originaux = {k: v["valeur"] for k, v in donnees["etiquettes"].items()}
+        self.cle_chargee = True
 
     def preparer_ajout(self, chemins, progression=None):
         """Lecture de nouveaux documents (en arrière-plan) puis repérage dans TOUS les documents, anciens
@@ -197,6 +245,8 @@ class Session:
         anon = self.anon
         deja_ouverts = {a.source.resolve() for a in self.analyses} | {c.resolve() for c in self.chemins}
         chemins = [Path(c) for c in dict.fromkeys(chemins) if Path(c).resolve() not in deja_ouverts]
+        if chemins and not self.analyses and not getattr(self, "cle_chargee", False):
+            self._charger_cle(chemins[0])
         # nombre total de pages, pour afficher l'avancement (l'OCR des scans peut prendre plusieurs minutes)
         pages = []
         for chemin in chemins:
@@ -216,9 +266,11 @@ class Session:
                     pourcent = (deja + page) * 100 // total
                     progression(f"{pourcent} % — document {i + 1}/{len(chemins)} ({chemin.name}), "
                                 f"page {page + 1}/{n}" + (" : lecture du scan (OCR)" if ocr else ""))
-            genre = GENRES.get(chemin.suffix.lower())
+            genre = GENRES.get(chemin.suffix.lower()) or ("Image" if chemin.suffix.lower() in IMAGES else None)
             try:
-                if genre:  # Word, Excel, PowerPoint : aperçu du texte, lu comme un PDF
+                if genre == "Image":  # photo, scan : lu par OCR comme une page scannée
+                    analyse = A.analyser_pdf(apercu_image(chemin, self.dossier_apercus), anon, progression=suivi)
+                elif genre:  # Word, Excel, PowerPoint, texte : aperçu du texte, lu comme un PDF
                     analyse = A.analyser_pdf(apercu_office(chemin, self.dossier_apercus), anon, progression=suivi)
                 else:
                     analyse = A.analyser_pdf(chemin, anon, progression=suivi)
@@ -391,6 +443,9 @@ class Session:
         lignes_table = self.table()
         for doc, analyse in enumerate(self.analyses):
             anon.stats, anon.utilisees = {}, set()
+            if analyse.genre == "Image":
+                produits.append(self._exporter_image(doc, analyse, anonymiser_nom, journal))
+                continue
             if analyse.genre != "PDF":
                 produits.append(self._exporter_office(doc, analyse, lignes_table, anonymiser_nom, journal))
                 continue
@@ -443,6 +498,35 @@ class Session:
         if partielles:
             journal(f"  ⚠ {analyse.source.name} : {', '.join(partielles)} laissé(s) visible(s) à un seul endroit — "
                     "impossible dans un document Office, la donnée reste masquée partout dans ce document.")
+        return produit
+
+    def _exporter_image(self, doc, analyse, anonymiser_nom, journal):
+        """Image (photo, scan) : les bandes actives sont posées sur l'image d'origine (EXIF non recopié)."""
+        from PIL import Image, ImageSequence
+        anon = self.anon
+        source = analyse.source
+        dossier = source.parent / A.DOSSIER_RESULTATS
+        dossier.mkdir(parents=True, exist_ok=True)
+        sortie = dossier / f"{source.stem}_caviarde{source.suffix}"
+        pages, n = [], 0
+        with Image.open(source) as img:
+            for i, cadre in enumerate(ImageSequence.Iterator(img)):
+                image = cadre.convert("RGB")
+                largeur_page = analyse.src[i].rect.width if i < len(analyse.src) else 595
+                k = image.width / largeur_page  # points de l'aperçu -> pixels de l'image
+                rects = [(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k, b.etiquette) for b in self.bandes
+                         if b.doc == doc and b.page == i and b.actif]
+                for b in {(b.etiquette, b.valeur) for b in self.bandes if b.doc == doc and b.page == i and b.actif}:
+                    anon.compter(A.base_etiquette(b[0]).strip("[]").rsplit("_", 1)[0])
+                    n += 1
+                pages.append(A.noircir_image(image, rects, anon=anon))
+        if len(pages) > 1:
+            pages[0].save(sortie, save_all=True, append_images=pages[1:])
+        else:
+            pages[0].save(sortie)
+        produit = A.renommer_produit(source, sortie, anon) if anonymiser_nom else sortie
+        A.ecrire_cle(A.chemin_cle(source, dossier), anon)
+        journal(f"✓ {source.name} → {produit.name} ({n} éléments masqués)")
         return produit
 
     def fermer(self):

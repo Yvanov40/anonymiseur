@@ -14,9 +14,10 @@ aucun fichier n'est envoyé sur Internet.
 L'Anonymiseur apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous l'avez choisi).
 
 
-## Relire et comparer (PDF, Word, Excel, PowerPoint)
+## Une seule fenêtre : déposer, relire, exporter
 
-Mode **Relire et comparer** : déposez des PDF, Word, Excel ou PowerPoint, ils s'ouvrent ensemble dans un lecteur avec le
+L'Anonymiseur s'ouvre directement sur l'écran de relecture. Déposez des PDF, Word, Excel, PowerPoint, images
+ou textes (n'importe où sur la fenêtre, avec « Ajouter des documents » ou Ctrl+V) : ils s'ouvrent ensemble avec le
 caviardage proposé et, à droite, la **table de correspondance** commune (même personne = même code dans
 tous les PDF). On corrige à la souris avant d'exporter :
 

@@ -427,27 +427,43 @@ def autotest(args):
                 "numero": 99, "nom": "v99", "page": maj.PAGE, "fichier": {"name": "test.exe"}})))
             app.racine.after(3800, lambda: app.changer_reglage("mode", "clair"))
 
-            def ouvrir_lecteur():  # lecteur de relecture : affichage, ajout à la main, navigation, zoom
-                import lecteur
+            def ouvrir_lecteur():  # écran de relecture : affichage, ajout à la main, navigation, zoom, fermeture
                 if app.anon is None:
                     return app.racine.after(500, ouvrir_lecteur)
                 s2 = relecture.Session(app.anon, sorted((dossier / "relecture").glob("*.pdf")), journal=lambda t: None)
                 s2.analyser()
-                lec = app.lecteur = lecteur.Lecteur(app, s2)
-                lec.after(300, lambda: lec.masquer_partout("Bouchard & Fils", "ORGANISATION"))
-                lec.after(600, lambda: lec.aller_a(s2.table()[0]["etiquette"]))
-                lec.after(900, lambda: (lec.voir_dessous.set(True), lec.redessiner_bandes(), lec.zoomer(1.2)))
-                lec.after(1200, lambda: lec.ouvrir(1))
-                lec.after(1600, lambda: (setattr(s2, "modifie", False), lec.fermer()))
+                app.session = s2
+                esp = app.espace
+                esp.attacher(s2)
+                esp.after(300, lambda: esp.masquer_partout("Bouchard & Fils", "ORGANISATION"))
+                esp.after(600, lambda: esp.aller_a(s2.table()[0]["etiquette"]))
+                esp.after(900, lambda: (esp.voir_dessous.set(True), esp.redessiner_bandes(), esp.zoomer(1.2)))
+                esp.after(1200, lambda: esp.ouvrir(1))
+                esp.after(1500, lambda: app.changer_reglage("palette", "ocean"))  # thème changé, documents ouverts
+                app.racine.after(2200, lambda: (setattr(app.session, "modifie", False), app.espace.tout_fermer()))
+                # fenêtre vide : un document déposé s'ouvre dans la relecture (analyse en arrière-plan)
+                app.racine.after(2600, lambda: app.ajouter([dm / "bail.docx"]))
             app.racine.after(4200, ouvrir_lecteur)
             if sys.platform == "win32":
                 app.racine.after(1500, lambda: app.afficher_onglet("fenetres"))
                 app.racine.after(3000, lambda: app.afficher_onglet("anonymiser"))
-            app.racine.after(7500, app.racine.destroy)
+            def fermer_si_pret(essais=0):
+                if (app.session is None or app.espace.occupe) and essais < 60:
+                    return app.racine.after(500, lambda: fermer_si_pret(essais + 1))
+                resultat_fenetre["documents"] = len(app.session.analyses) if app.session else 0
+                app.racine.destroy()
+            resultat_fenetre = {}
+            app.racine.after(7500, fermer_si_pret)
             app.lancer()
             if erreurs_tk:
                 ok = False
                 note("ÉCHEC interface :\n" + erreurs_tk[0])
+            if resultat_fenetre.get("documents") != 1:
+                ok = False
+                note(f"ÉCHEC fenêtre : document déposé non ouvert dans la relecture ({resultat_fenetre})")
+            else:
+                note("OK     fenêtre unique : document déposé ouvert dans la relecture, thème changé avec documents "
+                     "ouverts, Tout fermer")
             note(f"OK     interface moderne : thèmes clair/sombre, couleurs, panneau Personnaliser, bannière de "
                  f"mise à jour (glisser-déposer : {'oui' if interface.GLISSER_OK else 'NON'})")
             if sys.platform != "win32":

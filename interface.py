@@ -24,7 +24,7 @@ from echelle import px  # noqa: E402
 from theme import Bouton, Carte, Interrupteur, Selecteur  # noqa: E402
 
 try:
-    from tkinterdnd2 import DND_FILES, TkinterDnD
+    from tkinterdnd2 import DND_FILES, TkinterDnD  # noqa: F401 (DND_FILES : utilisé par lecteur.py)
     GLISSER_OK = True
 except ImportError:
     GLISSER_OK = False
@@ -73,7 +73,7 @@ class Application:
         echelle.adapter(self.racine)
         self.reglages = theme.charger()
         self.th = theme.Theme(self.reglages, self.racine)
-        self.racine.minsize(px(500), px(600))
+        self.racine.minsize(px(1000), px(640))
         self.premier_plan = tk.BooleanVar(value=False)
         self.racine.geometry(self.geometrie_initiale())
         self.racine.protocol("WM_DELETE_WINDOW", self.quitter)
@@ -93,15 +93,14 @@ class Application:
         self.maj_progression = None      # texte affiché pendant le téléchargement
         self.maj_masquee = False
         self.panneau = None              # fenêtre « Personnaliser »
-        self.lecteur = None              # fenêtre de relecture des PDF
+        self.session = None              # relecture en cours (documents ouverts)
+        self.espace = None               # écran de relecture (pages, table, Suivi)
+        self.fenetre_options = None
         self.onglet_actif = "anonymiser"
-        self.options_ouvertes = False
         sys.stdout = sys.stderr = Journal(self.file)
 
         self.salaires = tk.BooleanVar(value=False)
         self.entreprises = tk.BooleanVar(value=False)
-        self.mode = tk.StringVar(value="anonymiser")
-        self.mode.trace_add("write", lambda *a: self.maj_mode())
         self.cle_memo = None  # dernière clé choisie à la main
         self.texte = tk.BooleanVar(value=False)
         self.lieux = tk.BooleanVar(value=False)
@@ -119,8 +118,7 @@ class Application:
         self.racine.report_callback_exception = lambda typ, exc, tb: self.signaler_erreur("Erreur", exc)
         self.construire()
         if not GLISSER_OK:
-            self.ecrire("Glisser-déposer indisponible. Vous pouvez quand même cliquer dans la zone "
-                        "pour choisir des fichiers.", "alerte")
+            self.ecrire("Glisser-déposer indisponible : utilisez « Ajouter des documents ».", "alerte")
         threading.Thread(target=self.moteur, daemon=True).start()
         self.racine.after(100, self.lire_messages)
         if self.reglages.get("maj_auto") and not os.environ.get("ANONYMISEUR_SANS_MAJ"):
@@ -146,6 +144,9 @@ class Application:
         theme.enregistrer(self.reglages)
         theme._cache.clear()
         self.th = theme.Theme(self.reglages, self.racine)
+        if self.espace is not None:
+            for d in self.espace.affichage:  # rouverts par le nouvel écran
+                d.close()
         for w in self.racine.winfo_children():
             if w is not self.panneau:
                 w.destroy()
@@ -186,108 +187,55 @@ class Application:
 
         self.construire_bandeau(self.page_anon)
 
-        # Pied de page : état + « premier plan »
+        # Barre d'état : avancement, nombre de bandes, « premier plan »
         pied = tk.Frame(self.page_anon, bg=th.fond)
-        pied.pack(fill="x", side="bottom", padx=px(18), pady=(0, px(10)))
+        pied.pack(fill="x", side="bottom", padx=px(18), pady=(px(2), px(8)))
         self.etat = tk.Label(pied, text=self.texte_etat, bg=th.fond, fg=th.discret, font=th.f(9), anchor="w")
         self.etat.pack(side="left", fill="x", expand=True)
         Interrupteur(pied, th, "Toujours au premier plan", self.premier_plan,
                      commande=lambda: self.racine.attributes("-topmost", self.premier_plan.get())).pack(side="right")
 
-        corps = tk.Frame(self.page_anon, bg=th.fond)
-        corps.pack(fill="both", expand=True, padx=px(8), pady=(px(4), 0))
-
-        # Choix du mode
-        haut = tk.Frame(corps, bg=th.fond)
-        haut.pack(fill="x", padx=px(10), pady=(px(6), 0))
-        self.choix_mode = Selecteur(haut, th, [("anonymiser", "Anonymiser"), ("relire", "Relire et comparer"),
-                                                ("remettre", "Remettre les noms")],
-                                    self.mode.get(), self.mode.set, petit=False)
-        self.choix_mode.pack(side="left")
-        self.resume = tk.Label(corps, text="", bg=th.fond, fg=th.discret, font=th.f(10), justify="left", anchor="w")
-        self.resume.pack(fill="x", padx=px(12), pady=(px(8), 0))
-        self.resume.bind("<Configure>", lambda e: self.resume.configure(wraplength=max(200, e.width - 4)))
-
         # Bannière « nouvelle version » (affichée si besoin)
-        self.zone_maj = tk.Frame(corps, bg=th.fond)
-        self.zone_maj.pack(fill="x")
+        self.zone_maj = tk.Frame(self.page_anon, bg=th.fond)
+        self.zone_maj.pack(fill="x", padx=px(8))
 
-        # Zone de dépôt
-        self.carte_depot = Carte(corps, th, marge=4)
-        self.carte_depot.pack(fill="x")
-        self.zone = tk.Canvas(self.carte_depot.interieur, height=px(190), bg=th.carte, highlightthickness=0,
-                              cursor="hand2")
-        self.zone.pack(fill="both", expand=True)
-        self.zone.bind("<Configure>", lambda e: self.dessiner_zone())
-        self.zone.bind("<Button-1>", lambda e: self.choisir())
-        if GLISSER_OK:
-            self.zone.drop_target_register(DND_FILES)
-            self.zone.dnd_bind("<<Drop>>", self.deposer)
-            self.zone.dnd_bind("<<DropEnter>>", lambda e: self.dessiner_zone(survol=True))
-            self.zone.dnd_bind("<<DropLeave>>", lambda e: self.dessiner_zone())
-
-        # Actions : coller / copier / ouvrir le dossier
-        actions = tk.Frame(corps, bg=th.fond)
-        actions.pack(fill="x", padx=px(10), pady=(px(2), 0))
-        Bouton(actions, th, "Coller", self.coller, "plein", icone="📥").pack(side="left", padx=(0, px(8)))
-        self.bouton_copier = Bouton(actions, th, "Copier les résultats", self.copier_resultats, "second",
-                                    icone="📋")
-        self.bouton_copier.pack(side="left", padx=(0, px(8)))
-        self.bouton = Bouton(actions, th, "Dossier", self.ouvrir_dossier, "neutre", icone="📂")
-        self.bouton.pack(side="left")
+        # Barre d'outils
+        outils = tk.Frame(self.page_anon, bg=th.fond)
+        outils.pack(fill="x", padx=px(18), pady=(px(10), px(2)))
+        Bouton(outils, th, "Ajouter des documents", lambda: self.espace.choisir_fichiers(), "plein",
+               icone="＋").pack(side="left", padx=(0, px(8)))
+        Bouton(outils, th, "Coller", self.coller, "neutre", icone="📥").pack(side="left", padx=(0, px(8)))
+        Bouton(outils, th, "Options", self.ouvrir_options, "neutre", icone="⚙").pack(side="left", padx=(0, px(8)))
+        Bouton(outils, th, "Remettre les vrais noms", self.choisir_remise, "fantome", icone="↺").pack(side="left")
+        Bouton(outils, th, "Exporter les documents", lambda: self.espace.exporter(), "plein",
+               icone="✔").pack(side="right")
+        self.bouton_copier = Bouton(outils, th, "Copier les résultats", self.copier_resultats, "second", icone="📋")
+        self.bouton_copier.pack(side="right", padx=(0, px(8)))
+        self.bouton = Bouton(outils, th, "Dossier", self.ouvrir_dossier, "neutre", icone="📂")
+        self.bouton.pack(side="right", padx=(0, px(8)))
+        Bouton(outils, th, "Tout fermer", lambda: self.espace.tout_fermer(), "fantome").pack(
+            side="right", padx=(0, px(8)))
         self.bouton_copier.activer(bool(self.resultats))
         self.bouton.activer(bool(self.dernier_dossier))
 
-        # Options (repliables)
-        self.carte_options = Carte(corps, th, marge=6)
-        self.carte_options.pack(fill="x", pady=(px(4), 0))
-        entete = tk.Frame(self.carte_options.interieur, bg=th.carte, cursor="hand2")
-        entete.pack(fill="x")
-        self._pastille = theme.photo(theme.image_pastille(th.accent_doux, th.carte, px(34), False, th.accent))
-        icone = tk.Label(entete, image=self._pastille, text="⚙", compound="center", bg=th.carte, fg=th.accent,
-                         font=th.f(12, "bold"), bd=0)
-        icone.pack(side="left", padx=(0, px(10)))
-        textes = tk.Frame(entete, bg=th.carte)
-        textes.pack(side="left", fill="x", expand=True)
-        self.titre_options = tk.Label(textes, text="Options", bg=th.carte, fg=th.texte, font=th.f(11, "bold"),
-                                      anchor="w")
-        self.titre_options.pack(fill="x")
-        self.sous_titre_options = tk.Label(textes, text="", bg=th.carte, fg=th.discret, font=th.f(9), anchor="w")
-        self.sous_titre_options.pack(fill="x")
-        self.chevron = tk.Label(entete, text="", bg=th.carte, fg=th.discret, font=th.f(12))
-        self.chevron.pack(side="right")
-        for w in (entete, icone, textes, self.titre_options, self.sous_titre_options, self.chevron):
-            w.bind("<Button-1>", lambda e: self.basculer_options())
-        self.liste_options = tk.Frame(self.carte_options.interieur, bg=th.carte)
-        for variable, libelle in (
-                (self.salaires, "Masquer aussi les salaires et primes"),
-                (self.entreprises, "Laisser les noms d’entreprises visibles"),
-                (self.lieux, "Masquer aussi les villes citées seules"),
-                (self.images, "PDF : masquer entièrement les images"),
-                (self.garder_logos, "Garder les logos, signatures et tampons visibles"),
-                (self.noir, "Bandes noires (sans couleurs ni codes)"),
-                (self.garder_nom, "Garder le nom de fichier d’origine"),
-                (self.texte, "PDF et images : produire un texte")):
-            Interrupteur(self.liste_options, th, libelle, variable, commande=self.maj_options).pack(
-                fill="x", pady=px(3))
-        if self.options_ouvertes:
-            self.liste_options.pack(fill="x", pady=(px(10), 0))
-        self.maj_options()
+        # Écran de relecture : documents, pages, table de correspondance, Suivi
+        import lecteur
+        self.espace = lecteur.Espace(self.page_anon, self)
+        self.espace.pack(fill="both", expand=True, padx=px(8), pady=(0, px(2)))
 
-        # Barre de progression (affichée pendant un traitement)
-        self.bas = tk.Frame(corps, bg=th.fond)
-        self.bas.pack(fill="x", side="bottom")
-        self.barre = ttk.Progressbar(corps, mode="indeterminate", style="Accent.Horizontal.TProgressbar")
+        self.afficher_banniere_maj()
+        if rejouer:
+            for texte, style in self.historique:
+                self._inserer(texte, style)
 
-        # Suivi
-        carte_suivi = Carte(corps, th, marge=2)
-        carte_suivi.pack(fill="both", expand=True, pady=(px(4), px(2)))
-        titre = tk.Frame(carte_suivi.interieur, bg=th.carte)
-        titre.pack(fill="x", padx=px(6), pady=(px(2), px(4)))
-        tk.Label(titre, text="Suivi", bg=th.carte, fg=th.texte, font=th.f(10, "bold")).pack(side="left")
-        bloc = tk.Frame(carte_suivi.interieur, bg=th.carte)
+    def construire_suivi(self, parent):
+        """Suivi (messages de l'outil) en bulles colorées, sous la table de correspondance."""
+        th = self.th
+        tk.Label(parent, text="Suivi", bg=th.carte, fg=th.texte, font=th.f(10, "bold"), anchor="w").pack(
+            fill="x", padx=px(4), pady=(0, px(4)))
+        bloc = tk.Frame(parent, bg=th.carte)
         bloc.pack(fill="both", expand=True)
-        self.journal = tk.Text(bloc, height=6, bg=th.carte, fg=th.texte, relief="flat", wrap="word",
+        self.journal = tk.Text(bloc, height=7, bg=th.carte, fg=th.texte, relief="flat", wrap="word",
                                font=th.f(9), padx=px(4), pady=px(2), state="disabled",
                                highlightthickness=0, borderwidth=0, cursor="arrow",
                                selectbackground=th.accent_doux_survol, selectforeground=th.texte,
@@ -296,8 +244,8 @@ class Application:
         defil = ttk.Scrollbar(bloc, command=self.journal.yview)
         defil.pack(side="right", fill="y")
         self.journal.configure(yscrollcommand=defil.set)
-        bulle = dict(lmargin1=px(12), lmargin2=px(12), rmargin=px(8), lmargincolor=th.carte,
-                     rmargincolor=th.carte, spacing1=px(5), spacing3=px(5))
+        bulle = dict(lmargin1=px(10), lmargin2=px(10), rmargin=px(6), lmargincolor=th.carte,
+                     rmargincolor=th.carte, spacing1=px(4), spacing3=px(4))
         self.journal.tag_configure("ok", foreground=th.vert, background=th.vert_doux, **bulle)
         self.journal.tag_configure("alerte", foreground=th.ambre, background=th.ambre_doux, **bulle)
         self.journal.tag_configure("erreur", foreground=th.rouge, background=th.rouge_doux, **bulle)
@@ -305,19 +253,50 @@ class Application:
         self.journal.tag_configure("maj", foreground=th.accent, background=th.accent_doux, **bulle)
         self.journal.tag_configure("ecart", font=(th.police, 3))
 
-        self.maj_mode()
-        self.afficher_banniere_maj()
-        if self.en_cours:
-            self.barre.pack(side="bottom", fill="x", padx=px(14), pady=(px(6), px(2)), before=self.bas)
-            self.barre.start(12)
-        if rejouer:
-            for texte, style in self.historique:
-                self._inserer(texte, style)
+    def ouvrir_options(self):
+        """Options de détection (s'appliquent aux documents ajoutés ensuite)."""
+        if self.fenetre_options is not None and self.fenetre_options.winfo_exists():
+            self.fenetre_options.lift()
+            return
+        th = self.th
+        f = self.fenetre_options = tk.Toplevel(self.racine)
+        f.title("Options")
+        f.configure(bg=th.fond)
+        f.transient(self.racine)
+        f.resizable(False, False)
+        barre_titre(f, th.sombre)
+        carte = Carte(f, th, marge=10)
+        carte.pack(fill="both", expand=True, padx=px(8), pady=px(8))
+        tk.Label(carte.interieur, text="Options de détection", bg=th.carte, fg=th.texte, font=th.f(12, "bold"),
+                 anchor="w").pack(fill="x")
+        tk.Label(carte.interieur, text="Elles s’appliquent aux documents ajoutés ensuite.", bg=th.carte,
+                 fg=th.discret, font=th.f(9), anchor="w").pack(fill="x", pady=(0, px(8)))
+        for variable, libelle in (
+                (self.salaires, "Masquer aussi les salaires et primes"),
+                (self.entreprises, "Laisser les noms d’entreprises visibles"),
+                (self.lieux, "Masquer aussi les villes citées seules"),
+                (self.images, "PDF : masquer entièrement les images"),
+                (self.garder_logos, "Garder les logos, signatures et tampons visibles"),
+                (self.noir, "Bandes noires (sans couleurs ni codes)"),
+                (self.garder_nom, "Garder le nom de fichier d’origine")):
+            Interrupteur(carte.interieur, th, libelle, variable).pack(fill="x", pady=px(3))
+        Bouton(carte.interieur, th, "Fermer", f.destroy, "plein", petit=True).pack(anchor="e", pady=(px(10), 0))
+        f.update_idletasks()
+        f.geometry(f"+{self.racine.winfo_rootx() + px(200)}+{self.racine.winfo_rooty() + px(140)}")
+
+    def choisir_remise(self):
+        """Remettre les vrais noms dans des documents anonymisés (avec la clé de pseudonymes)."""
+        fichiers = filedialog.askopenfilenames(
+            title="Documents anonymisés où remettre les vrais noms",
+            filetypes=[("Word, Excel, PowerPoint, texte", "*.docx *.xlsx *.xlsm *.pptx *.pptm *.txt *.md *.csv"),
+                       ("Tous les fichiers", "*.*")])
+        if fichiers:
+            self.ajouter_remise(fichiers)
 
     def construire_bandeau(self, parent):
         """Bandeau en dégradé : titre, version, bouton « Personnaliser »."""
         th = self.th
-        h = px(82) + round((th.taille - 1) * px(20))
+        h = px(76) + round((th.taille - 1) * px(20))
         self.bandeau = tk.Canvas(parent, height=h, highlightthickness=0, bd=0, bg=th.bandeau_haut)
         self.bandeau.pack(fill="x")
 
@@ -330,8 +309,8 @@ class Application:
             self._degrade = theme.photo(theme.image_degrade(l, h, th.bandeau_haut, th.bandeau_bas))
             c.create_image(0, 0, image=self._degrade, anchor="nw")
             blanc = th.sur_bandeau
-            c.create_text(px(20), px(16), text="Anonymiseur", anchor="nw", fill=blanc, font=th.f(18, "bold"))
-            c.create_text(px(21), h - px(14), anchor="sw", fill=theme.melange(blanc, th.bandeau_haut, 0.25),
+            c.create_text(px(20), px(10), text="Anonymiseur", anchor="nw", fill=blanc, font=th.f(18, "bold"))
+            c.create_text(px(21), h - px(10), anchor="sw", fill=theme.melange(blanc, th.bandeau_haut, 0.25),
                           font=th.f(9), text="Vos documents restent sur cet ordinateur : rien n’est envoyé sur Internet.")
             # pastille de version + bouton Personnaliser (en haut à droite)
             self._img_version = theme.photo(theme.image_pilule(px(46), px(22), theme.melange(th.bandeau_haut, "#ffffff", 0.2),
@@ -371,19 +350,18 @@ class Application:
         g, h, d, b = self.zone_travail()
         try:
             sauve = json.loads(self.fichier_reglages().read_text(encoding="utf-8"))
-            m = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", sauve.get("geometrie", ""))
+            m = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", sauve.get("geometrie_v27", ""))
             if m:
                 l, ha, x, y = map(int, m.groups())
                 if l <= d - g and ha <= b - h and g - 20 <= x <= d - 100 and h - 20 <= y <= b - 100:
                     self.premier_plan.set(bool(sauve.get("premier_plan")))
                     self.racine.attributes("-topmost", self.premier_plan.get())
-                    return sauve["geometrie"]
+                    return sauve["geometrie_v27"]
         except Exception:
             pass
-        marge = px(8)
-        largeur = min(px(540), (d - g) // 2)
-        hauteur = min(px(860), b - h - 2 * marge - px(32))
-        return f"{largeur}x{hauteur}+{d - largeur - marge - px(8)}+{h + marge}"
+        largeur = min(px(1500), d - g - px(40))
+        hauteur = min(px(940), b - h - px(60))
+        return f"{largeur}x{hauteur}+{g + (d - g - largeur) // 2}+{h + px(10)}"
 
     def quitter(self):
         import json
@@ -395,28 +373,11 @@ class Application:
             if self.racine.state() == "normal":
                 f = self.fichier_reglages()
                 f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text(json.dumps({"geometrie": geometrie, "premier_plan": self.premier_plan.get()}),
+                f.write_text(json.dumps({"geometrie_v27": geometrie, "premier_plan": self.premier_plan.get()}),
                              encoding="utf-8")
         except Exception:
             pass
         self.racine.destroy()
-
-    def basculer_options(self):
-        self.options_ouvertes = not self.options_ouvertes
-        if self.options_ouvertes:
-            self.liste_options.pack(fill="x", pady=(px(10), 0))
-            self.zone.configure(height=px(120))  # on fait de la place pour garder le Suivi visible
-        else:
-            self.liste_options.pack_forget()
-            self.zone.configure(height=px(190))
-        self.maj_options()
-
-    def maj_options(self):
-        actives = sum(v.get() for v in (self.salaires, self.entreprises, self.lieux, self.images, self.noir,
-                                        self.garder_nom, self.texte, self.garder_logos))
-        self.chevron.configure(text="▾" if self.options_ouvertes else "▸")
-        self.sous_titre_options.configure(text=(f"{actives} option(s) activée(s)" if actives else "Réglage habituel")
-                                          + ("" if self.options_ouvertes else " — cliquez pour afficher"))
 
     def raccourci_coller(self, evenement=None):
         # Dans un champ de saisie (filtre de l'autre onglet…), Ctrl+V garde son rôle habituel
@@ -467,73 +428,6 @@ class Application:
         except tk.TclError:
             pass
 
-    def maj_mode(self):
-        if not hasattr(self, "choix_mode"):
-            return
-        remettre = self.mode.get() == "remettre"
-        self.choix_mode.choisir(self.mode.get())
-        self.resume.configure(text=(
-            "Les étiquettes [P1], [PERSONNE_1]… redeviennent les vrais noms." if remettre else
-            "Déposez des PDF, Word, Excel ou PowerPoint : ils s’ouvrent ensemble avec le caviardage proposé et "
-            "la table de correspondance, pour corriger en direct avant d’exporter (même code partout)."
-            if self.mode.get() == "relire" else
-            "Glissez, collez ou choisissez des documents : les originaux ne sont "
-            "pas modifiés, les résultats vont dans « Anonymisés »."))
-        self.dessiner_zone()
-
-    def dessiner_zone(self, survol=False):
-        th = self.th
-        z = self.zone
-        try:
-            z.delete("all")
-        except tk.TclError:
-            return
-        l, h = z.winfo_width(), z.winfo_height()
-        if l < 20 or h < 20:
-            return
-        z.configure(bg=th.carte)
-        k = px(1000) / 1000
-        r = px(max(6, th.rayon))
-        x0, y0, x1, y1 = 4 * k, 4 * k, l - 4 * k, h - 4 * k
-        points = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
-                  x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-        z.create_polygon(points, smooth=True, fill=th.accent_doux if survol else th.carte_haute,
-                         outline=th.accent if survol else theme.melange(th.accent, th.carte, 0.55),
-                         dash=(7, 5), width=max(1, round(2 * k)))
-
-        remettre = self.mode.get() == "remettre"
-        if self.mode.get() == "relire":
-            texte = "Déposez les documents à relire ensemble" if GLISSER_OK else "Cliquez pour choisir"
-        elif remettre:
-            texte = "Déposez les documents à remettre en clair" if GLISSER_OK else "Cliquez pour choisir"
-        else:
-            texte = "Déposez vos fichiers ou dossiers ici" if GLISSER_OK else "Cliquez pour choisir vos fichiers"
-        sous = f"ou cliquez pour les choisir, ou {CTRL}V" if GLISSER_OK else f"ou {CTRL}V après avoir copié des fichiers"
-        cx = l // 2
-        if h < 160 * k:  # zone réduite (options dépliées) : texte seul
-            z.create_text(cx, h // 2 - 11 * k, text=texte, fill=th.texte, font=th.f(12, "bold"),
-                          width=max(120, l - 40), justify="center")
-            z.create_text(cx, h // 2 + 13 * k, text=sous, fill=th.discret, font=th.f(9))
-            return
-        # Une petite page : certaines lignes de texte, d'autres caviardées (couleurs des codes)
-        haut = max(14 * k, h // 2 - 84 * k)
-        self._page = theme.photo(theme.image_carte(int(64 * k), int(80 * k), th, th.carte, th.carte_haute if not survol
-                                                   else th.accent_doux, ombre=True, rayon=6))
-        z.create_image(cx, haut + 40 * k, image=self._page)
-        lignes = [(0, 30, th.bordure), (0, 40, th.bordure), (22, 40, th.accent), (0, 34, th.bordure),
-                  (0, 16, th.second), (20, 40, th.bordure), (0, 28, th.rouge)]
-        for i, (a, b, couleur) in enumerate(lignes):
-            y = haut + (16 + i * 8) * k
-            z.create_rectangle(cx + (a - 20) * k, y, cx + (b - 20) * k, y + 4 * k, fill=couleur, outline="")
-        z.create_text(cx, haut + 104 * k, text=texte, fill=th.texte, font=th.f(13, "bold"), width=max(120, l - 40),
-                      justify="center")
-        z.create_text(cx, haut + 128 * k, text=sous, fill=th.discret, font=th.f(9))
-        z.create_text(cx, haut + 150 * k, width=max(120, l - 40), justify="center",
-                      text=("Word · Excel · PowerPoint · texte — avec [P1], [PERSONNE_1]…" if remettre
-                            else "PDF · Word · Excel · PowerPoint — un caviardage commun" if self.mode.get() == "relire"
-                            else "PDF · Word · Excel · PowerPoint · images · texte"),
-                      fill=th.accent, font=th.f(9, "bold"))
-
     def ecrire(self, texte, style=None):
         if style is None:
             style = ("ok" if texte.startswith("✓") else "alerte" if "⚠" in texte
@@ -555,93 +449,14 @@ class Application:
 
     # ------------------------------------------------------------ fichiers
 
-    def choisir(self):
-        if self.mode.get() == "relire" and self.afficher_lecteur():
-            return
-        fichiers = filedialog.askopenfilenames(title="Choisir les documents à anonymiser", filetypes=TYPES_FICHIERS)
-        if fichiers:
-            self.ajouter(fichiers)
-
-    def deposer(self, evenement):
-        self.dessiner_zone()
-        self.ajouter(self.racine.tk.splitlist(evenement.data))
-
     def ajouter(self, chemins):
-        if self.moteur_ko:
-            self.ecrire("✗ Fichiers non traités : l’outil n’est pas complètement installé (voir plus haut).")
-            return
-        if self.mode.get() == "remettre":
-            return self.ajouter_remise(chemins)
-        if self.mode.get() == "relire":
-            return self.ajouter_relecture(chemins)
-        from anonymiser import FORMATS, FORMATS_TEXTE, est_un_resultat, NOM_CLE
-        extensions = set(FORMATS) | set(FORMATS_TEXTE)
-        fichiers, ignores = [], []
-        for c in map(Path, chemins):
-            if not c.exists():
-                # Glissé depuis un e-mail, un zip ou un navigateur : ce n'est pas encore un vrai fichier
-                self.ecrire(f"✗ {c.name or c} : fichier introuvable sur le disque. S’il vient d’un e-mail, "
-                            "d’un zip ou du navigateur, enregistrez-le d’abord dans un dossier, "
-                            "puis déposez-le depuis ce dossier.")
-                continue
-            if c.is_dir():
-                # Dossier : on ne reprend pas les résultats déjà produits (« Anonymisés », « _anonymise »…)
-                for f in sorted(c.rglob("*")):
-                    if f.is_file() and f.suffix.lower() in extensions and not f.name.startswith("~$"):
-                        (ignores if est_un_resultat(f) else fichiers).append(f)
-                continue
-            # Fichier déposé à la main : traité, sauf si c'est lui-même un résultat de l'outil
-            if c.name == NOM_CLE:
-                self.ecrire(f"✗ {c.name} : c’est la clé de pseudonymes, elle n’est jamais anonymisée.")
-            elif c.name.startswith("~$"):
-                self.ecrire(f"✗ {c.name} : fichier temporaire de Word ou Excel, ignoré.")
-            elif c.suffix.lower() not in extensions:
-                self.ecrire(f"✗ {c.name} : format non pris en charge")
-            elif re.search(r"_(anonymise|caviarde|clair)(_INCOMPLET)?$", c.stem):
-                self.ecrire(f"✗ {c.name} : c’est déjà un résultat de l’outil, il n’est pas retraité. "
-                            "Déposez l’original.")
-            else:
-                fichiers.append(c)
-        if ignores:
-            self.ecrire(f"{len(ignores)} fichier(s) déjà anonymisé(s) ignoré(s) dans ce dossier.", "info")
-        if not fichiers:
-            self.ecrire("Aucun document à traiter dans ce dépôt.", "info")
-            return
-        options = dict(salaires=self.salaires.get(), entreprises=self.entreprises.get(),
-                       garder_nom=self.garder_nom.get(),
-                       texte=self.texte.get(), lieux=self.lieux.get(),
-                       images=self.images.get(), noir=self.noir.get(), garder_logos=self.garder_logos.get())
-        self.travaux.put(("anonymiser", fichiers, options))
-        self.ecrire(f"{len(fichiers)} fichier(s) ajouté(s).", "info")
+        """Documents déposés, collés ou choisis : ouverts dans la relecture."""
+        self.espace.ajouter_fichiers(chemins)
 
     def options(self):
         return dict(salaires=self.salaires.get(), entreprises=self.entreprises.get(),
-                    garder_nom=self.garder_nom.get(), texte=self.texte.get(), lieux=self.lieux.get(),
+                    garder_nom=self.garder_nom.get(), texte=False, lieux=self.lieux.get(),
                     images=self.images.get(), noir=self.noir.get(), garder_logos=self.garder_logos.get())
-
-    def ajouter_relecture(self, chemins):
-        """Mode « Relire » : PDF, Word, Excel, PowerPoint déposés s'ouvrent ensemble dans le lecteur."""
-        from relecture import EXTENSIONS
-        pdfs = []
-        for c in map(Path, chemins):
-            candidats = sorted(x for x in c.rglob("*") if x.suffix.lower() in EXTENSIONS) if c.is_dir() else [c]
-            for f in candidats:
-                if f.suffix.lower() not in EXTENSIONS:
-                    self.ecrire(f"✗ {f.name} : la relecture prend les PDF, Word, Excel et PowerPoint "
-                                "(utilisez « Anonymiser » pour les autres).")
-                elif (f.exists() and not f.name.startswith("~$")
-                      and not re.search(r"_(caviarde|anonymise)(_INCOMPLET)?$", f.stem)):
-                    pdfs.append(f)
-        if not pdfs:
-            self.ecrire("Aucun document à relire dans ce dépôt.", "info")
-            return
-        if self.lecteur is not None and self.lecteur.winfo_exists():
-            # relecture déjà ouverte : les PDF y sont ajoutés et comparés avec ceux déjà ouverts
-            self.afficher_lecteur()
-            self.lecteur.ajouter_fichiers(pdfs)
-            return
-        self.travaux.put(("relire", pdfs, self.options()))
-        self.ecrire(f"{len(pdfs)} document(s) à relire : analyse en cours…", "info")
 
     def ajouter_remise(self, chemins):
         """Mode « Remettre les vrais noms » : chaque document est associé à sa clé de pseudonymes."""
@@ -705,10 +520,7 @@ class Application:
             self.file.put(("nouveau_lot", None))
             self.file.put(("debut", None))
             if genre == "relire":
-                self.anon.configurer(inclure_org=not options["entreprises"], masquer_salaires=options["salaires"],
-                                     inclure_lieux=options["lieux"])
-                self.anon.couleurs, self.anon.images_entieres = not options["noir"], options["images"]
-                self.anon.logos = not options.get("garder_logos")
+                self.configurer_moteur(options)
                 self.anon.noms_produits = set()
                 try:
                     import relecture
@@ -716,13 +528,16 @@ class Application:
                     session.analyser(progression=lambda t: self.file.put(("etat", t)))
                     if session.analyses:
                         self.file.put(("relecture", session))
-                        self.file.put(("etat", "Relecture ouverte : corrigez puis « Exporter les documents »."))
+                    else:
+                        self.file.put(("relecture_echec", None))
                 except Exception as e:
                     self.file.put(("erreur", ("Relecture impossible", e)))
+                    self.file.put(("relecture_echec", None))
                 self.file.put(("fin", None))
                 continue
             if genre == "ajouter_relecture":
                 session, chemins = fichiers
+                self.configurer_moteur(options)
                 try:
                     preparation = session.preparer_ajout(chemins, progression=lambda t: self.file.put(("etat", t)))
                 except Exception as e:
@@ -734,7 +549,8 @@ class Application:
             if genre == "exporter_relecture":
                 session = fichiers
                 try:
-                    produits = session.exporter(journal=lambda t: self.file.put(("journal", t)))
+                    produits = session.exporter(anonymiser_nom=not self.garder_nom.get(),
+                                                journal=lambda t: self.file.put(("journal", t)))
                     for produit in produits:
                         self.file.put(("dossier", produit.parent))
                         self.file.put(("resultat", produit))
@@ -789,6 +605,12 @@ class Application:
                                           "Supprimer le dossier « Anonymisés » efface tout."))
             self.file.put(("fin", None))
 
+    def configurer_moteur(self, options):
+        self.anon.configurer(inclure_org=not options["entreprises"], masquer_salaires=options["salaires"],
+                             inclure_lieux=options["lieux"])
+        self.anon.couleurs, self.anon.images_entieres = not options["noir"], options["images"]
+        self.anon.logos = not options.get("garder_logos")
+
     def signaler_erreur(self, contexte, exc=None):
         """Toute erreur est affichée dans le Suivi et gardée dans erreurs.txt (pour le diagnostic)."""
         import traceback
@@ -805,30 +627,6 @@ class Application:
             ou = ""
         derniere = detail.strip().splitlines()[-1] if detail.strip() else str(exc)
         self.ecrire(f"✗ {contexte} : {derniere}{ou}")
-
-    def ouvrir_lecteur(self, session):
-        import lecteur
-        try:
-            self.lecteur = lecteur.Lecteur(self, session)
-        except Exception as e:
-            self.lecteur = None
-            self.signaler_erreur("La fenêtre de relecture n’a pas pu s’ouvrir", e)
-            return
-        self.afficher_lecteur()
-        self.ecrire(f"✓ Relecture ouverte dans la fenêtre « Relecture » ({len(session.analyses)} document(s)). "
-                    "Si vous ne la voyez pas, cliquez dans la zone de dépôt ou sur l’icône dans la barre des tâches.")
-
-    def afficher_lecteur(self):
-        """Fenêtre de relecture devant toutes les autres (elle s'ouvre souvent après plusieurs minutes d'OCR)."""
-        l = self.lecteur
-        if l is None or not l.winfo_exists():
-            return False
-        l.deiconify()
-        l.lift()
-        l.attributes("-topmost", True)
-        l.after(800, lambda: l.winfo_exists() and l.attributes("-topmost", False))
-        l.focus_force()
-        return True
 
     def lire_messages(self):
         try:
@@ -854,11 +652,19 @@ class Application:
             self.ecrire(valeur)
         elif genre == "etat":
             self.afficher_etat(valeur)
-            if self.lecteur is not None and self.lecteur.winfo_exists():
-                self.lecteur.progression(valeur)
+            if self.espace is not None:
+                self.espace.progression(valeur)
+        elif genre == "relecture":
+            self.session = valeur
+            self.espace.attacher(valeur)
+            self.ecrire(f"✓ {len(valeur.analyses)} document(s) ouvert(s) : corrigez en direct, puis « Exporter "
+                        "les documents ».")
+        elif genre == "relecture_echec":
+            self.espace.analyse_echouee()
         elif genre == "relecture_ajout":
-            if self.lecteur is not None and self.lecteur.winfo_exists():
-                self.lecteur.ajout_termine(valeur)
+            self.espace.ajout_termine(valeur)
+        elif genre == "export_relecture":
+            self.espace.export_termine(valeur)
         elif genre == "dossier":
             self.dernier_dossier = valeur
             self.bouton.activer(True)
@@ -869,23 +675,10 @@ class Application:
             self.resultats = []
         elif genre == "debut":
             self.en_cours = True
-            self.barre.pack(side="bottom", fill="x", padx=px(14), pady=(px(6), px(2)), before=self.bas)
-            self.barre.start(12)
         elif genre == "fin" and self.travaux.empty():
             self.en_cours = False
-            self.barre.stop()
-            self.barre.pack_forget()
-            if self.mode.get() == "relire" and self.lecteur is not None and self.lecteur.winfo_exists():
-                self.afficher_etat("Relecture ouverte dans sa fenêtre : corrigez puis « Exporter les documents ».")
-            else:
-                self.afficher_etat(f"Terminé. {CTRL}C pour copier les fichiers produits.")
         elif genre == "erreur":
             self.signaler_erreur(*valeur)
-        elif genre == "relecture":
-            self.ouvrir_lecteur(valeur)
-        elif genre == "export_relecture":
-            if self.lecteur is not None and self.lecteur.winfo_exists():
-                self.lecteur.export_termine(valeur)
         elif genre == "maj_trouvee":
             self.maj_info, self.maj_masquee = valeur, False
             self.afficher_banniere_maj()
@@ -904,13 +697,6 @@ class Application:
         if self.onglets is not None:
             self.onglets.choisir(cle)
         if cle == "fenetres":
-            if self.racine.state() == "normal":
-                self.geometrie_anon = self.racine.geometry()
-                g, h, d, b = self.zone_travail()
-                largeur = min(px(1100), d - g - px(16))
-                hauteur = min(max(self.racine.winfo_height(), px(760)), b - h - px(40))
-                x = min(max(g, self.racine.winfo_x()), d - largeur - px(8))
-                self.racine.geometry(f"{largeur}x{hauteur}+{x}+{max(h, self.racine.winfo_y())}")
             self.page_anon.pack_forget()
             self.page_fenetres.pack(fill="both", expand=True)
             if self.outil_fenetres is None or getattr(self, "fenetres_a_refaire", False):
@@ -930,8 +716,6 @@ class Application:
         else:
             self.page_fenetres.pack_forget()
             self.page_anon.pack(fill="both", expand=True)
-            if self.geometrie_anon and self.racine.state() == "normal":
-                self.racine.geometry(self.geometrie_anon)
 
     # ------------------------------------------------------------ mises à jour
 
@@ -1065,7 +849,7 @@ class Application:
         if position:
             p.geometry(position)
         else:
-            x = self.racine.winfo_rootx() - px(400)
+            x = self.racine.winfo_rootx() + self.racine.winfo_width() - px(470)
             p.geometry(f"{px(430)}x{min(px(820), self.racine.winfo_screenheight() - px(80))}+{max(0, x)}+"
                        f"{self.racine.winfo_rooty()}")
         r = self.reglages
