@@ -95,6 +95,8 @@ class Application:
         self.panneau = None              # fenêtre « Personnaliser »
         self.session = None              # relecture en cours (documents ouverts)
         self.espace = None               # écran de relecture (pages, table, Suivi)
+        self.document_pdf = None         # PDF ouvert dans l'onglet « Lecteur PDF »
+        self.lecteur_pdf = None
         self.fenetre_options = None
         self.onglet_actif = "anonymiser"
         sys.stdout = sys.stderr = Journal(self.file)
@@ -152,9 +154,9 @@ class Application:
                 w.destroy()
         self.fenetres_a_refaire = True  # l'onglet « Fermer les fenêtres » sera reconstruit à son affichage
         self.construire(rejouer=True)
-        if self.onglet_actif == "fenetres":
-            self.onglet_actif = "anonymiser"
-            self.afficher_onglet("fenetres")
+        if self.onglet_actif in ("fenetres", "pdf"):
+            actif, self.onglet_actif = self.onglet_actif, "anonymiser"
+            self.afficher_onglet(actif)
         if self.panneau is not None and self.panneau.winfo_exists():
             self.ouvrir_personnaliser(recreer=True)
 
@@ -173,16 +175,17 @@ class Application:
         self.styles()
 
         # Onglets (Windows) : Anonymiser / Fermer les fenêtres
-        self.onglets = None
-        if sys.platform == "win32":
-            haut = tk.Frame(self.racine, bg=th.fond)
-            haut.pack(fill="x", padx=px(14), pady=(px(10), 0))
-            self.onglets = Selecteur(haut, th, [("anonymiser", "Anonymiser des documents"),
-                                                ("fenetres", "Fermer les fenêtres")],
-                                     self.onglet_actif, self.afficher_onglet)
-            self.onglets.pack(side="left")
+        haut = tk.Frame(self.racine, bg=th.fond)
+        haut.pack(fill="x", padx=px(14), pady=(px(8), 0))
+        onglets = [("anonymiser", "Anonymiser des documents"), ("pdf", "Lecteur PDF")]
+        if sys.platform == "win32":  # l'outil « Fermer les fenêtres » n'existe que sous Windows
+            onglets.append(("fenetres", "Fermer les fenêtres"))
+        self.onglets = Selecteur(haut, th, onglets, self.onglet_actif, self.afficher_onglet)
+        self.onglets.pack(side="left")
         self.page_anon = tk.Frame(self.racine, bg=th.fond)
         self.page_fenetres = tk.Frame(self.racine, bg=th.fond)
+        self.page_pdf = tk.Frame(self.racine, bg=th.fond)
+        self.lecteur_pdf = None
         self.page_anon.pack(fill="both", expand=True)
 
         self.construire_bandeau(self.page_anon)
@@ -365,6 +368,11 @@ class Application:
 
     def quitter(self):
         import json
+        if self.document_pdf is not None and self.document_pdf.modifie:
+            from tkinter import messagebox
+            if not messagebox.askyesno("Anonymiseur", "Le PDF ouvert dans le Lecteur PDF a des modifications non "
+                                                      "enregistrées. Quitter quand même ?"):
+                return
         try:
             if self.onglet_actif != "anonymiser" and self.geometrie_anon:
                 geometrie = self.geometrie_anon
@@ -691,13 +699,21 @@ class Application:
     # ------------------------------------------------------------ onglets
 
     def afficher_onglet(self, cle):
-        if cle == self.onglet_actif or cle not in ("anonymiser", "fenetres"):
+        if cle == self.onglet_actif or cle not in ("anonymiser", "fenetres", "pdf"):
             return
         self.onglet_actif = cle
         if self.onglets is not None:
             self.onglets.choisir(cle)
+        for page in (self.page_anon, self.page_fenetres, self.page_pdf):
+            page.pack_forget()
+        if cle == "pdf":
+            self.page_pdf.pack(fill="both", expand=True)
+            if self.lecteur_pdf is None:
+                import lecteur_pdf
+                self.lecteur_pdf = lecteur_pdf.LecteurPDF(self.page_pdf, self)
+                self.lecteur_pdf.pack(fill="both", expand=True)
+            return
         if cle == "fenetres":
-            self.page_anon.pack_forget()
             self.page_fenetres.pack(fill="both", expand=True)
             if self.outil_fenetres is None or getattr(self, "fenetres_a_refaire", False):
                 self.fenetres_a_refaire = False

@@ -1,0 +1,436 @@
+"""Lecteur et éditeur de PDF : fonctions sans fenêtre (testables), utilisées par lecteur_pdf.py.
+
+Modifier un texte en gardant la police d'origine :
+  - page numérique : le texte est remplacé avec la police INTÉGRÉE au PDF (rendu identique) ; si elle ne
+    contient pas tous les caractères nécessaires (polices « sous-ensemble »), la police du système de même
+    nom (Calibri, Arial, Times…) est utilisée, sinon une police standard de même style (serif, sans, mono,
+    gras, italique) ;
+  - page scannée : l'OCR lit la ligne, l'ancien texte est effacé avec la couleur du fond, et le nouveau est
+    dessiné dans la police de l'ordinateur qui ressemble le plus à l'original (formes des lettres comparées),
+    à la même taille et avec la même couleur d'encre.
+"""
+import io
+import os
+import re
+from pathlib import Path
+
+import pymupdf
+
+# ------------------------------------------------------------------ polices du système
+
+DOSSIERS_POLICES = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts",
+                    Path.home() / "AppData/Local/Microsoft/Windows/Fonts",
+                    Path("/System/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"), Path("/Library/Fonts"),
+                    Path.home() / "Library/Fonts", Path("/usr/share/fonts"), Path("/usr/local/share/fonts")]
+
+# Familles courantes -> équivalents libres (mêmes dimensions) quand la police d'origine est absente
+EQUIVALENTS = {"arial": ["arial", "liberationsans", "helvetica", "arimo"],
+               "helvetica": ["helvetica", "arial", "liberationsans", "arimo"],
+               "timesnewroman": ["timesnewroman", "times", "liberationserif", "tinos"],
+               "times": ["times", "timesnewroman", "liberationserif", "tinos"],
+               "couriernew": ["couriernew", "courier", "liberationmono", "cousine"],
+               "courier": ["courier", "couriernew", "liberationmono", "cousine"],
+               "calibri": ["calibri", "carlito"], "cambria": ["cambria", "caladea"],
+               "garamond": ["garamond", "ebgaramond", "liberationserif"],
+               "verdana": ["verdana", "dejavusans"], "tahoma": ["tahoma", "dejavusans"],
+               "georgia": ["georgia", "gelasio", "liberationserif"]}
+_INDEX = None
+
+
+def _cle(nom):
+    return re.sub(r"[^a-z]", "", nom.lower())
+
+
+def index_polices():
+    """{nom simplifié du fichier: chemin} pour toutes les polices TrueType / OpenType de l'ordinateur."""
+    global _INDEX
+    if _INDEX is None:
+        _INDEX = {}
+        for dossier in DOSSIERS_POLICES:
+            if not dossier.is_dir():
+                continue
+            for f in dossier.rglob("*"):
+                if f.suffix.lower() in (".ttf", ".otf"):
+                    _INDEX.setdefault(_cle(f.stem), f)
+    return _INDEX
+
+
+def style_police(nom, flags=0):
+    """(famille simplifiée, gras, italique) d'après le nom PostScript (« ABCDEF+Calibri-BoldItalic »)."""
+    nom = nom.split("+", 1)[-1]
+    bas = nom.lower()
+    gras = bool(flags & 16) or any(m in bas for m in ("bold", "black", "heavy", "semibold", "demi", "gras"))
+    italique = bool(flags & 2) or any(m in bas for m in ("italic", "oblique", "ital"))
+    famille = _cle(re.split(r"[-,]", nom)[0])
+    famille = re.sub(r"(bold|italic|oblique|regular|roman|mt|ps|std|pro)+$", "", famille) or famille
+    return famille, gras, italique
+
+
+def police_systeme(famille, gras=False, italique=False):
+    """Fichier de police de l'ordinateur pour cette famille et ce style (ou None)."""
+    index = index_polices()
+    suffixes = (["bolditalic", "boldoblique", "bi", "z"] if gras and italique else
+                ["bold", "bd", "b"] if gras else ["italic", "oblique", "i"] if italique else
+                ["regular", "", "r", "book", "roman"])
+    for nom in EQUIVALENTS.get(famille, [famille]):
+        for s in suffixes:
+            if nom + s in index:
+                return index[nom + s]
+    return None
+
+
+def police_standard(famille, flags=0, gras=False, italique=False):
+    """Police standard PDF de même style (toujours disponible)."""
+    serif = bool(flags & 4) or any(m in famille for m in ("times", "serif", "garamond", "georgia", "cambria",
+                                                          "roman", "book", "minion", "palatino"))
+    mono = bool(flags & 8) or any(m in famille for m in ("courier", "mono", "consol"))
+    base = "co" if mono else "ti" if serif else "he"
+    return base + ("bi" if gras and italique else "bo" if gras else "it" if italique else "ro" if serif else
+                   "lv" if base == "he" else "ur")
+
+
+# ------------------------------------------------------------------ document
+
+class Ligne:
+    """Un morceau de texte modifiable : un « span » d'une page numérique (même police) ou une ligne OCR."""
+
+    def __init__(self, page, rect, texte, police="", taille=11.0, couleur=(0, 0, 0), flags=0, origine=None,
+                 scan=False, mots=None):
+        self.page, self.rect, self.texte = page, pymupdf.Rect(rect), texte
+        self.police, self.taille, self.couleur, self.flags = police, taille, couleur, flags
+        self.origine = origine or (self.rect.x0, self.rect.y1 - self.rect.height * 0.2)
+        self.scan, self.mots = scan, mots or []
+
+
+class DocumentPDF:
+    def __init__(self, chemin):
+        self.chemin = Path(chemin)
+        self.doc = pymupdf.open(str(self.chemin))
+        if self.doc.needs_pass:
+            raise ValueError("PDF protégé par un mot de passe")
+        self.modifie = False
+        self.ocr = {}  # n° de page -> [Ligne] lues par OCR (pages scannées)
+        self._scans, self._lignes = {}, {}  # mémoires (la souris interroge souvent la même page)
+
+    def oublier(self, n=None):
+        """Les mémoires de la page n (ou de tout le document) ne sont plus valables."""
+        if n is None:
+            self._scans.clear(); self._lignes.clear(); self.ocr.clear()  # noqa: E702
+        else:
+            self._scans.pop(n, None); self._lignes.pop(n, None); self.ocr.pop(n, None)  # noqa: E702
+
+    def __len__(self):
+        return len(self.doc)
+
+    def fermer(self):
+        self.doc.close()
+
+    # ---------------------------------------------------------------- lecture
+
+    def est_scannee(self, n):
+        if n not in self._scans:
+            import anonymiser as A
+            page = self.doc[n]
+            try:
+                self._scans[n] = bool(A.page_scannee(page) and len(page.get_text("words")) < 5)
+            except Exception:  # noqa: BLE001
+                self._scans[n] = False
+        return self._scans[n]
+
+    def lignes(self, n):
+        """Morceaux de texte modifiables de la page (OCR fait à la demande pour une page scannée)."""
+        if self.est_scannee(n):
+            return self.lignes_ocr(n)
+        if n in self._lignes:
+            return self._lignes[n]
+        resultat = []
+        for bloc in self.doc[n].get_text("dict")["blocks"]:
+            for ligne in bloc.get("lines", []):
+                for s in ligne["spans"]:
+                    if not s["text"].strip():
+                        continue
+                    c = s["color"]
+                    couleur = ((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255
+                    resultat.append(Ligne(n, s["bbox"], s["text"], s["font"], s["size"], couleur, s["flags"],
+                                          s["origin"]))
+        self._lignes[n] = resultat
+        return resultat
+
+    def lignes_ocr(self, n):
+        if n not in self.ocr:
+            import anonymiser as A
+            page = self.doc[n]
+            image = A.rendu(page)
+            k = page.rect.width / image.width
+            par_ligne = {}
+            for x0, y0, x1, y1, mot, ligne in A.mots_ocr(image):
+                par_ligne.setdefault(ligne, []).append((x0 * k, y0 * k, x1 * k, y1 * k, mot))
+            lignes = []
+            for mots in par_ligne.values():
+                mots.sort(key=lambda m: m[0])
+                rect = pymupdf.Rect(min(m[0] for m in mots), min(m[1] for m in mots),
+                                    max(m[2] for m in mots), max(m[3] for m in mots))
+                lignes.append(Ligne(n, rect, " ".join(m[4] for m in mots), scan=True, mots=mots,
+                                    taille=rect.height * 0.95))
+            self.ocr[n] = sorted(lignes, key=lambda l: (round(l.rect.y0), l.rect.x0))
+        return self.ocr[n]
+
+    def chercher(self, texte):
+        """[(n° de page, Rect)] de toutes les occurrences (pages scannées : texte lu par OCR)."""
+        resultats = []
+        for page in self.doc:
+            if self.est_scannee(page.number) and page.number in self.ocr:
+                for l in self.ocr[page.number]:
+                    if texte.lower() in l.texte.lower():
+                        resultats.append((page.number, l.rect))
+            else:
+                resultats += [(page.number, r) for r in page.search_for(texte)]
+        return resultats
+
+    # ---------------------------------------------------------------- modification du texte
+
+    def police_pour(self, ligne, texte):
+        """(nom à utiliser dans la page, données de la police, explication) pour écrire « texte »."""
+        page = self.doc[ligne.page]
+        famille, gras, italique = style_police(ligne.police, ligne.flags)
+        nom_court = ligne.police.split("+", 1)[-1]
+        # 1. police intégrée au PDF, si elle contient tous les caractères
+        for xref, ext, _type, basefont, _nom, _enc in page.get_fonts(full=False):
+            if basefont.split("+", 1)[-1] != nom_court or ext in ("n/a", ""):
+                continue
+            try:
+                _, ext_f, _, tampon = self.doc.extract_font(xref)
+                if tampon:
+                    police = pymupdf.Font(fontbuffer=tampon)
+                    if all(c.isspace() or police.has_glyph(ord(c)) for c in texte):
+                        return f"F{xref}", tampon, f"police d’origine « {nom_court} » (intégrée au PDF)"
+            except Exception:  # noqa: BLE001 — police intégrée illisible : on passe à la suivante
+                pass
+        # 2. même police installée sur l'ordinateur
+        fichier = police_systeme(famille, gras, italique)
+        if fichier:
+            tampon = fichier.read_bytes()
+            police = pymupdf.Font(fontbuffer=tampon)
+            if all(c.isspace() or police.has_glyph(ord(c)) for c in texte):
+                return f"S{_cle(fichier.stem)[:20]}", tampon, (
+                    f"police « {fichier.stem} » de l’ordinateur (la police intégrée ne contient pas tous les "
+                    "caractères)" if _cle(fichier.stem).startswith(famille) else
+                    f"police équivalente « {fichier.stem} » (même dessin, même largeur)")
+        # 3. police standard de même style
+        standard = police_standard(famille, ligne.flags, gras, italique)
+        return standard, None, "police standard la plus proche (la police d’origine n’est pas disponible)"
+
+    def remplacer(self, ligne, nouveau):
+        """Remplace le texte d'une Ligne. Renvoie l'explication de la police utilisée."""
+        if ligne.scan:
+            return self._remplacer_scan(ligne, nouveau)
+        page = self.doc[ligne.page]
+        nom, tampon, explication = self.police_pour(ligne, nouveau)
+        # suppression du texte d'origine seulement (images et dessins autour gardés)
+        zone = pymupdf.Rect(ligne.rect) + (0.2, 0.5, -0.2, -0.5)
+        page.add_redact_annot(zone)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                              text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        if nouveau.strip():
+            if tampon is not None:
+                page.insert_font(fontname=nom, fontbuffer=tampon)
+            page.insert_text(pymupdf.Point(ligne.origine), nouveau, fontname=nom, fontsize=ligne.taille,
+                             color=ligne.couleur)
+        self._lignes.pop(ligne.page, None)
+        self.modifie = True
+        return explication
+
+    def _remplacer_scan(self, ligne, nouveau):
+        """Page scannée : l'image de la page est modifiée (effacement + nouveau texte dessiné)."""
+        from PIL import Image, ImageDraw, ImageFont
+        page = self.doc[ligne.page]
+        images = sorted(page.get_image_info(xrefs=True), key=lambda i: -pymupdf.Rect(i["bbox"]).get_area())
+        if not images or not images[0].get("xref"):
+            raise ValueError("image de la page introuvable")
+        info = images[0]
+        xref, cadre = info["xref"], pymupdf.Rect(info["bbox"])
+        pix = pymupdf.Pixmap(self.doc, xref)
+        if pix.n - pix.alpha >= 4:  # CMJN -> RVB
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        image = Image.frombytes("RGB" if pix.n - pix.alpha >= 3 else "L", (pix.width, pix.height),
+                                pix.samples if not pix.alpha else pymupdf.Pixmap(pix, 0).samples).convert("RGB")
+        kx, ky = image.width / cadre.width, image.height / cadre.height
+        r = ligne.rect
+        boite = (int((r.x0 - cadre.x0) * kx) - 2, int((r.y0 - cadre.y0) * ky) - 2,
+                 int((r.x1 - cadre.x0) * kx) + 2, int((r.y1 - cadre.y0) * ky) + 2)
+        morceau = image.crop(boite)
+        fond, encre = couleurs_fond_encre(morceau)
+        police_fichier, explication = police_ressemblante(morceau, ligne.texte, encre)
+        dessin = ImageDraw.Draw(image)
+        dessin.rectangle(boite, fill=fond)
+        if nouveau.strip():
+            hauteur = boite[3] - boite[1] - 4
+            taille = ajuster_taille(police_fichier, ligne.texte, hauteur)
+            police = ImageFont.truetype(str(police_fichier), taille) if police_fichier else \
+                ImageFont.load_default(size=taille)
+            gauche, haut, _, bas = police.getbbox(ligne.texte or "Ag")
+            dessin.text((boite[0] + 2 - gauche, boite[1] + 2 - haut + (hauteur - (bas - haut)) // 2), nouveau,
+                        font=police, fill=encre)
+        tampon = io.BytesIO()
+        image.save(tampon, "PNG")
+        page.replace_image(xref, stream=tampon.getvalue())
+        self.ocr.pop(ligne.page, None)  # relecture OCR de la page à la prochaine demande
+        self.modifie = True
+        return explication
+
+    # ---------------------------------------------------------------- pages
+
+    def pivoter(self, n, angle=90):
+        page = self.doc[n]
+        page.set_rotation((page.rotation + angle) % 360)
+        self.oublier(n)
+        self.modifie = True
+
+    def supprimer_page(self, n):
+        self.doc.delete_page(n)
+        self.oublier()
+        self.modifie = True
+
+    def deplacer_page(self, n, vers):
+        self.doc.move_page(n, vers)
+        self.oublier()
+        self.modifie = True
+
+    def ajouter_pdf(self, chemin):
+        autre = pymupdf.open(str(chemin))
+        self.doc.insert_pdf(autre)
+        autre.close()
+        self.modifie = True
+
+    def extraire(self, pages, sortie):
+        nouveau = pymupdf.open()
+        for n in pages:
+            nouveau.insert_pdf(self.doc, from_page=n, to_page=n)
+        nouveau.save(str(sortie), garbage=3, deflate=True)
+        nouveau.close()
+
+    def rendre_cherchable(self, progression=None):
+        """Pages scannées : texte invisible ajouté sous l'image (sélection, copie et recherche possibles)."""
+        n_pages = 0
+        for page in self.doc:
+            if not self.est_scannee(page.number):
+                continue
+            if progression:
+                progression(page.number, len(self.doc))
+            for l in self.lignes_ocr(page.number):
+                for x0, y0, x1, y1, mot in l.mots:
+                    taille = max(4, (y1 - y0) * 0.85)
+                    largeur = pymupdf.get_text_length(mot, fontname="helv", fontsize=taille) or 1
+                    page.insert_text((x0, y1 - (y1 - y0) * 0.15), mot, fontname="helv", fontsize=taille,
+                                     render_mode=3, morph=(pymupdf.Point(x0, y1),
+                                                           pymupdf.Matrix((x1 - x0) / largeur, 1)))
+            n_pages += 1
+            self._lignes.pop(page.number, None)
+        if n_pages:
+            self.modifie = True
+        return n_pages
+
+    def enregistrer(self, sortie=None):
+        """Enregistre (par défaut à la place du fichier ouvert, via un fichier temporaire)."""
+        sortie = Path(sortie or self.chemin)
+        if sortie.resolve() == self.chemin.resolve():
+            temporaire = sortie.with_name(sortie.stem + ".enregistrement.pdf")
+            self.doc.save(str(temporaire), garbage=3, deflate=True)
+            self.doc.close()
+            os.replace(temporaire, sortie)
+            self.doc = pymupdf.open(str(sortie))
+            self.oublier()
+        else:
+            self.doc.save(str(sortie), garbage=3, deflate=True)
+            self.chemin = sortie
+        self.modifie = False
+        return sortie
+
+
+# ------------------------------------------------------------------ texte d'une image (pages scannées)
+
+def couleurs_fond_encre(image):
+    """(couleur du fond, couleur de l'encre) d'un morceau d'image contenant du texte."""
+    pixels = sorted(image.convert("RGB").getdata(), key=lambda p: sum(p))
+    n = len(pixels)
+    fond = pixels[int(n * 0.75)] if n else (255, 255, 255)
+    encre = pixels[int(n * 0.03)] if n else (0, 0, 0)
+    return tuple(fond), tuple(encre)
+
+
+def candidates_polices():
+    """Polices de l'ordinateur comparées au texte d'un scan (familles courantes des courriers)."""
+    resultat = []
+    for famille in ("arial", "timesnewroman", "calibri", "couriernew", "cambria", "georgia", "verdana",
+                    "garamond", "dejavusans", "dejavuserif"):
+        for gras in (False, True):
+            f = police_systeme(famille, gras)
+            if f and f not in resultat:
+                resultat.append(f)
+    return resultat
+
+
+def _rendu_texte(police_fichier, texte, hauteur):
+    from PIL import Image, ImageDraw, ImageFont
+    taille = ajuster_taille(police_fichier, texte, hauteur)
+    police = ImageFont.truetype(str(police_fichier), taille)
+    g, h, d, b = police.getbbox(texte)
+    image = Image.new("L", (max(1, d - g + 4), max(1, b - h + 4)), 255)
+    ImageDraw.Draw(image).text((2 - g, 2 - h), texte, font=police, fill=0)
+    return image
+
+
+def ajuster_taille(police_fichier, texte, hauteur):
+    """Taille de police pour que le texte ait la même hauteur que dans le scan."""
+    from PIL import ImageFont
+    if not police_fichier:
+        return max(6, int(hauteur))
+    taille = max(6, int(hauteur))
+    for _ in range(3):
+        police = ImageFont.truetype(str(police_fichier), taille)
+        _, h, _, b = police.getbbox(texte or "Ag")
+        if b - h <= 0:
+            break
+        taille = max(6, int(taille * hauteur / (b - h)))
+    return taille
+
+
+def _binaire(image, seuil=140):
+    return image.convert("L").point(lambda v: 0 if v < seuil else 255)
+
+
+def _encre(image):
+    """Image binaire recadrée sur l'encre, et proportion d'encre."""
+    from PIL import ImageOps
+    b = _binaire(image)
+    boite = ImageOps.invert(b).getbbox()
+    if boite:
+        b = b.crop(boite)
+    total = max(1, b.width * b.height)
+    return b, sum(1 for v in b.getdata() if v == 0) / total
+
+
+def police_ressemblante(morceau, texte, encre=(0, 0, 0)):
+    """(fichier de police, explication) : la police de l'ordinateur dont le dessin ressemble le plus au texte
+    du scan. Le texte lu par OCR est redessiné dans chaque police et comparé au morceau d'image : largeur du
+    texte à hauteur égale, épaisseur du trait (le gras) et forme des lettres à petite échelle."""
+    from PIL import ImageChops, ImageOps
+    candidates = candidates_polices()
+    if not candidates or not texte.strip():
+        return (candidates[0] if candidates else None), "police par défaut"
+    original, encre_o = _encre(ImageOps.autocontrast(morceau.convert("L")))
+    rapport_o = original.width / max(1, original.height)
+    petite = (240, 24)
+    forme_o = original.resize(petite)
+    meilleure, score_min = candidates[0], None
+    for f in candidates:
+        try:
+            essai, encre_e = _encre(_rendu_texte(f, texte, original.height))
+        except Exception:  # noqa: BLE001
+            continue
+        largeur = abs(essai.width / max(1, essai.height) - rapport_o) / rapport_o
+        forme = sum(1 for v in ImageChops.difference(essai.resize(petite), forme_o).getdata() if v > 100) / (240 * 24)
+        score = 3 * largeur + 2 * abs(encre_e - encre_o) / max(encre_o, 0.01) * 0.5 + forme
+        if score_min is None or score < score_min:
+            meilleure, score_min = f, score
+    return meilleure, f"police la plus ressemblante de l’ordinateur : « {Path(meilleure).stem} »"

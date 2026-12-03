@@ -41,6 +41,19 @@ rejoués sur les nouveaux documents, zones dessinées).
 « Exporter les PDF caviardés » produit les PDF (vrai caviardage, comme d'habitude) dans « Anonymisés » et
 complète la clé de pseudonymes. On peut continuer à corriger et exporter de nouveau.
 
+## Lecteur PDF (onglet)
+
+Onglet **Lecteur PDF** : ouvrir (ou glisser) un PDF, vignettes des pages, zoom, recherche, pivoter, supprimer,
+extraire des pages, ajouter un PDF à la fin, imprimer, enregistrer. **OCR : rendre cherchable** ajoute le texte
+lu sous les pages scannées (sélection, copie et recherche possibles).
+
+**Modifier le texte** (police d'origine conservée) : survolez une ligne et cliquez.
+- Page numérique : le texte est réécrit avec la police **intégrée au PDF**, même taille et même couleur ; si elle
+  ne contient pas un caractère (polices « sous-ensemble »), la même police installée sur l'ordinateur est
+  utilisée (Calibri, Arial, Times… ou leur équivalent libre), sinon une police standard de même style.
+- Page scannée : la ligne est lue par OCR, effacée avec la couleur du fond et réécrite dans la police de
+  l'ordinateur **la plus ressemblante** (largeur, épaisseur du trait, forme des lettres), même taille, même encre.
+
 ## Personnaliser et mettre à jour
 
 Bouton **⚙ Personnaliser** (en haut à droite) : mode clair, sombre ou comme le système ; 8 couleurs ou une
@@ -91,6 +104,8 @@ Les branches `claude/**` sont fabriquées et testées de la même façon, sans p
 | `theme.py` | Apparence personnalisable : palette, cartes arrondies avec ombre, boutons, interrupteurs |
 | `maj.py` | Mises à jour intégrées (vérification, téléchargement vérifié, installation) |
 | `comptable.py` | Vocabulaire du plan comptable général (bilans, liasses) : jamais pris pour des noms |
+| `edition_pdf.py` | Lecteur PDF : modification du texte (police d'origine), OCR, pages |
+| `lecteur_pdf.py` | Onglet « Lecteur PDF » |
 | `relecture.py` | Relecture de plusieurs PDF : bandes, table commune, ajouts à la main, export |
 | `lecteur.py` | Fenêtre de relecture (pages, bandes en direct, table de correspondance) |
 | `metadonnees.py` | Nettoyage des métadonnées et zones cachées des fichiers Office, balayage final |

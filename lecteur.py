@@ -662,9 +662,10 @@ class Espace(tk.Frame):
             detail += " · ajouté à la main"
         secondaire = tk.Label(textes, text=detail, bg=fond, fg=th.discret, font=th.f(8), anchor="w")
         secondaire.pack(fill="x")
-        bouton.bind("<Button-1>", lambda e, l=ligne: self.changer_donnee(l["etiquette"], not l["actives"]))
+        bouton.bind("<Button-1>", lambda e=None, l=ligne: e is not None and self.changer_donnee(
+            l["etiquette"], not l["actives"]))  # jamais sans un vrai clic
         for w in (cadre, code, textes, principal, secondaire):
-            w.bind("<Button-1>", lambda e, l=ligne: self.aller_a(l["etiquette"]))
+            w.bind("<Button-1>", lambda e=None, l=ligne: e is not None and self.aller_a(l["etiquette"]))
         for w in (cadre, code, textes, principal, secondaire, bouton):
             for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
                 w.bind(seq, self._molette_table)

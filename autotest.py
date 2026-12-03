@@ -343,6 +343,86 @@ def autotest(args):
             note(f"ÉCHEC relecture Office : genres={genres}, encore lisible dans {fuites}, "
                  f"référence laissée visible={'2024-58741' in textes_m.get('.xlsx', '')}")
 
+        # --- lecteur PDF : modifier le texte en gardant la police d'origine, scans, OCR, pages
+        import edition_pdf as E
+        dp = dossier / "lecteur_pdf"
+        dp.mkdir()
+        police_test = next((E.police_systeme(f) for f in ("calibri", "arial", "timesnewroman", "dejavusans")
+                            if E.police_systeme(f)), None)
+        if police_test is None:
+            note("ATTENTION lecteur PDF : aucune police TrueType trouvée sur ce poste, test de police sauté")
+        else:
+            nd = pymupdf.open()
+            for k in range(2):
+                pn = nd.new_page()
+                pn.insert_font(fontname="Origine", fontfile=str(police_test))
+                pn.insert_text((60, 100), f"Bail conclu avec Monsieur Paul VERNIER ({k + 1}).", fontname="Origine",
+                               fontsize=12, color=(0.1, 0.2, 0.5))
+                pn.insert_text((60, 130), "Loyer : 1 250 euros.", fontname="Origine", fontsize=12)
+            nd.subset_fonts()
+            nd.save(dp / "numerique.pdf")
+            ed = E.DocumentPDF(dp / "numerique.pdf")
+            police_avant = next(l for l in ed.lignes(0) if l.texte.startswith("Loyer")).police
+            explication = ed.remplacer(next(l for l in ed.lignes(0) if l.texte.startswith("Loyer")),
+                                       "Loyer : 1 480 € (révisé).")
+            ed.pivoter(1)
+            ed.extraire([0], dp / "extrait.pdf")
+            ed.enregistrer(dp / "numerique_modifie.pdf")
+            ed.fermer()
+            relu = pymupdf.open(dp / "numerique_modifie.pdf")
+            spans = [s for b in relu[0].get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]]
+            nouveau = next((s for s in spans if "480" in s["text"]), None)
+            famille = E.style_police(police_avant)[0]
+            meme_police = nouveau is not None and E.style_police(nouveau["font"])[0][:5] == famille[:5]
+            if (nouveau and "1 480 € (révisé)." in nouveau["text"] and meme_police and abs(nouveau["size"] - 12) < 0.1
+                    and relu[1].rotation == 90 and len(pymupdf.open(dp / "extrait.pdf")) == 1):
+                note(f"OK     lecteur PDF : texte modifié dans la police d’origine ({nouveau['font']}), pivoter, "
+                     "extraire, enregistrer")
+            else:
+                ok = False
+                note(f"ÉCHEC lecteur PDF : {nouveau and nouveau['text']!r} police={nouveau and nouveau['font']} "
+                     f"(origine {police_avant}, {explication}) rotation={relu[1].rotation}")
+            relu.close()
+            # page scannée : modification de l'image, relue par OCR ; puis texte rendu cherchable
+            image = Image.new("RGB", (2000, 500), (250, 248, 240))
+            ImageDraw.Draw(image).text((120, 150), "Attestation pour Monsieur Paul VERNIER,", fill=(30, 30, 40),
+                                       font=ImageFont.truetype(str(police_test), 60))
+            tampon = io.BytesIO(); image.save(tampon, "JPEG", quality=88)
+            sd = pymupdf.open(); ps = sd.new_page(width=595, height=150)
+            ps.insert_image(ps.rect, stream=tampon.getvalue()); sd.save(dp / "scan.pdf")
+            ed = E.DocumentPDF(dp / "scan.pdf")
+            lignes_scan = ed.lignes(0)
+            explication = ed.remplacer(lignes_scan[0], "Attestation pour Madame Claire MARTIN,") if lignes_scan else ""
+            cherchable = ed.rendre_cherchable()
+            ed.enregistrer(dp / "scan_modifie.pdf")
+            ed.fermer()
+            sm = pymupdf.open(dp / "scan_modifie.pdf")
+            relu_scan = A.assembler(A.mots_ocr(A.rendu(sm[0])))[0]
+            if ("MARTIN" in relu_scan.upper() and "VERNIER" not in relu_scan.upper() and cherchable == 1
+                    and sm[0].search_for("Claire")):
+                note(f"OK     lecteur PDF : scan modifié et relu par OCR ({explication}), texte rendu cherchable")
+            else:
+                ok = False
+                note(f"ÉCHEC lecteur PDF (scan) : relu {relu_scan[:60]!r}, cherchable={cherchable}")
+            sm.close()
+            # la police d'un scan est reconnue parmi celles de l'ordinateur
+            reconnues, essais = 0, 0
+            for fam in ("arial", "timesnewroman", "couriernew"):
+                for gras in (False, True):
+                    fp = E.police_systeme(fam, gras)
+                    if fp is None:
+                        continue
+                    essais += 1
+                    im = Image.new("RGB", (1900, 130), (250, 248, 240))
+                    ImageDraw.Draw(im).text((20, 25), "Attestation pour Monsieur Paul VERNIER,", fill=(30, 30, 40),
+                                            font=ImageFont.truetype(str(fp), 54))
+                    reconnues += E.police_ressemblante(im, "Attestation pour Monsieur Paul VERNIER,")[0] == fp
+            if essais and reconnues < essais - 1:
+                ok = False
+                note(f"ÉCHEC reconnaissance des polices d’un scan : {reconnues}/{essais}")
+            else:
+                note(f"OK     reconnaissance des polices d’un scan ({reconnues}/{essais})")
+
         # --- numéros de contrat
         rates = [t for t, secret in CONTRATS if secret in anon.anonymiser(t)[0]]
         trop = [t for t in CONTRATS_GARDES if anon.anonymiser(t)[0] != t]
@@ -423,6 +503,19 @@ def autotest(args):
             app.racine.after(900, lambda: app.changer_reglage("mode", "sombre"))
             app.racine.after(1200, lambda: app.changer_reglage("palette", "indigo"))
             app.racine.after(2300, lambda: app.changer_reglage("taille", "grande"))
+            def essai_lecteur_pdf():
+                if not (dossier / "lecteur_pdf" / "numerique.pdf").exists():
+                    return
+                app.afficher_onglet("pdf")
+                lp = app.lecteur_pdf
+                lp.ouvrir(dossier / "lecteur_pdf" / "numerique.pdf")
+                lp.edition.set(True)
+                lp.basculer_edition()
+                lp.recherche.set("VERNIER")
+                lp.chercher()
+                lp.zoomer(1.2)
+                app.racine.after(300, lambda: app.afficher_onglet("anonymiser"))
+            app.racine.after(2900, essai_lecteur_pdf)
             app.racine.after(3300, lambda: app.file.put(("maj_trouvee", {
                 "numero": 99, "nom": "v99", "page": maj.PAGE, "fichier": {"name": "test.exe"}})))
             app.racine.after(3800, lambda: app.changer_reglage("mode", "clair"))
