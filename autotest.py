@@ -676,7 +676,23 @@ def autotest(args):
                 app.racine.destroy()
             resultat_fenetre = {}
             app.racine.after(7500, fermer_si_pret)
-            app.lancer()
+            fini = __import__("threading").Event()
+
+            def chien_de_garde():  # interface bloquée (boîte de dialogue, boucle) : on note où, puis on sort en échec
+                if fini.wait(180):
+                    return
+                note("ÉCHEC interface bloquée depuis 3 minutes ; piles des fils :")
+                for ident, cadre in sys._current_frames().items():
+                    note(f"--- fil {ident}\n" + "".join(traceback.format_stack(cadre)[-12:]))
+                note("RÉSULTAT : ÉCHEC")
+                if journal:
+                    journal.write_text("\n".join(lignes), encoding="utf-8")
+                os._exit(1)
+            __import__("threading").Thread(target=chien_de_garde, daemon=True).start()
+            try:
+                app.lancer()
+            finally:
+                fini.set()
             if erreurs_tk:
                 ok = False
                 note("ÉCHEC interface :\n" + erreurs_tk[0])
