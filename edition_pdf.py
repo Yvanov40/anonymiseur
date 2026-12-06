@@ -11,6 +11,7 @@ Modifier un texte en gardant la police d'origine :
 """
 import os
 import re
+import threading
 from pathlib import Path
 
 import pymupdf
@@ -374,7 +375,13 @@ class DocumentPDF:
                                 pix.samples if not pix.alpha else pymupdf.Pixmap(pix, 0).samples).convert("RGB")
         return xref, cadre, image, qualite
 
+    _verrou_scan = threading.Lock()  # aperçu (fil de fond) et modification ne lisent jamais les lettres en même temps
+
     def _remplacer_scan(self, ligne, nouveau, apercu=False, scan=None):
+        with self._verrou_scan:
+            return self._remplacer_scan_seul(ligne, nouveau, apercu, scan)
+
+    def _remplacer_scan_seul(self, ligne, nouveau, apercu=False, scan=None):
         """Page scannée : l'image de la page est modifiée (effacement + nouveau texte écrit avec les lettres de la
         page). apercu=True : rien n'est modifié, renvoie (avant, après, explication) — morceaux de l'image.
         scan : résultat de _image_scan déjà lu (l'aperçu est calculé hors du fil de la fenêtre, sans toucher au
@@ -402,10 +409,17 @@ class DocumentPDF:
             # suivants sont recopiés tels quels, décalés si besoin ; le début de la ligne n'est pas touché.
             mots = [(int((m[0] - cadre.x0) * kx), int((m[1] - cadre.y0) * ky), int((m[2] - cadre.x0) * kx),
                      int((m[3] - cadre.y0) * ky), m[4]) for m in ligne.mots]
-            explication = reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre)
-            if explication is None:
-                return (morceau, morceau, "texte inchangé") if apercu else "texte inchangé"
-        else:
+            sauvegarde = image.copy()
+            try:
+                explication = reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre)
+            except Exception:  # noqa: BLE001 — cas imprévu : la ligne est réécrite avec la police seule
+                image.paste(sauvegarde)
+                cible = None
+                explication = ""
+            else:
+                if explication is None:
+                    return (morceau, morceau, "texte inchangé") if apercu else "texte inchangé"
+        if cible is None or not ligne.mots:
             police_fichier, explication = police_ressemblante(morceau, ligne.texte, encre)
             effacer(image, boite, fond, encre)
             if nouveau.strip():

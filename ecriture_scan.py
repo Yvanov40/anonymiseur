@@ -154,18 +154,41 @@ class Metrique:
     def __init__(self, fichier):
         self.fichier = fichier
         self.p = _police(fichier, self.EM)
-        self._boites = {}
+        self._boites, self._centres, self._centres_y, self._masses = {}, {}, {}, {}
 
     def boite(self, c):
         """(gauche, haut, droite, bas) de l'encre de « c », origine sur la ligne d'écriture (haut < 0)."""
         if c not in self._boites:
+            import numpy as np
             from PIL import Image, ImageDraw
             m = self.EM
             calque = Image.new("L", (3 * m, 3 * m), 0)
             ImageDraw.Draw(calque).text((m, 2 * m), c, font=self.p, fill=255, anchor="ls")
             b = calque.point(lambda v: 255 if v > 127 else 0).getbbox()
             self._boites[c] = (b[0] - m, b[1] - 2 * m, b[2] - m, b[3] - 2 * m) if b else (0, 0, 0, 0)
+            a = np.asarray(calque, dtype=np.float64)
+            total = a.sum()
+            self._masses[c] = float(total) / 255
+            self._centres_y[c] = float((a.sum(axis=1) * np.arange(a.shape[0])).sum() / total) + 0.5 - 2 * m if total \
+                else (self._boites[c][1] + self._boites[c][3]) / 2
+            self._centres[c] = float((a.sum(axis=0) * np.arange(a.shape[1])).sum() / total) + 0.5 - m if total else \
+                (self._boites[c][0] + self._boites[c][2]) / 2
         return self._boites[c]
+
+    def centre(self, c):
+        """Centre de gravité de l'encre de « c » (abscisse par rapport à l'origine)."""
+        self.boite(c)
+        return self._centres[c]
+
+    def centre_y(self, c):
+        """Hauteur du centre de gravité de l'encre de « c » par rapport à la ligne d'écriture (négative : au-dessus)."""
+        self.boite(c)
+        return self._centres_y[c]
+
+    def masse(self, c):
+        """Quantité d'encre de « c » (pixels pleins à la taille EM)."""
+        self.boite(c)
+        return self._masses[c]
 
     def avance(self, c):
         return self.p.getlength(c)
@@ -183,6 +206,57 @@ class Metrique:
     def ecart_mot(self, a, b):
         """Blanc entre la dernière lettre d'un mot et la première du suivant (unités EM)."""
         return self.avance(a) - self.boite(a)[2] + self.avance(" ") + self.boite(b)[0]
+
+
+def _centres_police(fichier, lettres, em=120):
+    """(police, {lettre: centre de gravité de son encre par rapport à l'origine}) : mesure rapide, petite taille."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    police = _police(fichier, em)
+    centres = {}
+    for c in lettres:
+        try:
+            b = police.getbbox(c, anchor="ls")
+        except Exception:  # noqa: BLE001 — lettre absente de la police
+            continue
+        if b[2] <= b[0] or b[3] <= b[1]:
+            continue
+        calque = Image.new("L", (b[2] - b[0] + 2, b[3] - b[1] + 2), 0)
+        ImageDraw.Draw(calque).text((1 - b[0], 1 - b[1]), c, font=police, fill=255, anchor="ls")
+        a = np.asarray(calque, dtype=np.float64)
+        total = a.sum()
+        if total:
+            centres[c] = float((a.sum(axis=0) * np.arange(a.shape[1])).sum() / total) + 0.5 + b[0] - 1
+    return police, centres
+
+
+def ecart_espacement(fichier, paires):
+    """Écart typique (pixels) entre les distances mesurées entre centres de lettres voisines de la page et celles
+    que donnerait la police « fichier » (à la meilleure échelle) : petit quand la police a les mêmes avances que
+    celle du document (Arial pour un document en Helvetica, Times New Roman pour du Times…)."""
+    import numpy as np
+    police, centres = _centres_police(fichier, {a for a, _b, _d in paires} | {b for _a, b, _d in paires})
+    ecarts = []
+    for crenage in (False, True):  # le logiciel qui a produit le document appliquait-il le crénage ?
+        points = []
+        for a, b, d in paires:
+            if a in centres and b in centres:
+                avance = police.getlength(a + b) - police.getlength(b) if crenage else police.getlength(a)
+                f = avance + centres[b] - centres[a]
+                if f > 0:
+                    points.append((d, f))
+        if len(points) < 10:
+            return None
+        mesure = np.array([p[0] for p in points])
+        prevue = np.array([p[1] for p in points])
+        gardes = np.ones(len(points), dtype=bool)
+        for _ in range(3):
+            echelle = (mesure[gardes] * prevue[gardes]).sum() / (prevue[gardes] ** 2).sum()
+            decalage = np.median(mesure[gardes] - echelle * prevue[gardes])
+            residus = np.abs(mesure - echelle * prevue - decalage)
+            gardes = residus < 3 * np.median(residus) + 0.3
+        ecarts.append(float(np.median(residus)))
+    return min(ecarts)
 
 
 def _moindres_carres(points):
@@ -224,6 +298,10 @@ def effacer(image, boite, fond, encre):
     """Efface une zone d'un scan avec le vrai fond voisin (grain du papier gardé) quand c'est possible."""
     from PIL import ImageDraw
     x0, y0, x1, y1 = (int(v) for v in boite)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(image.width, x1), min(image.height, y1)
+    if x1 <= x0 or y1 <= y0:
+        return
     h = y1 - y0
     seuil = (sum(fond) / 3 + sum(encre) / 3) / 2 + (sum(fond) / 3 - sum(encre) / 3) * 0.25
     for sy in (y0 - h - 1, y1 + 1):  # bande juste au-dessus, sinon juste au-dessous (interligne)
@@ -256,6 +334,41 @@ def qualite_jpeg(flux):
 
 
 # ------------------------------------------------------------------ lettres recopiées d'un scan
+
+def centre_encre(gris, boite):
+    """(x, y) du centre de gravité de l'encre dans la boîte (pixels de l'image, au centième de pixel près) : bien
+    plus précis que le milieu de la boîte de l'OCR, arrondie au pixel."""
+    import numpy as np
+    x0, y0, x1, y1 = (int(v) for v in boite)
+    a = np.asarray(gris.crop((max(0, x0 - 2), max(0, y0 - 2), min(gris.width, x1 + 2), min(gris.height, y1 + 2))),
+                   dtype=np.float32)
+    milieu = ((x0 + x1) / 2, (y0 + y1) / 2)
+    if a.size == 0:
+        return milieu
+    papier = float(np.percentile(a, 90))
+    ox, oy = x0 - max(0, x0 - 2), y0 - max(0, y0 - 2)
+    w = np.clip(papier - a, 0, None)[oy:oy + (y1 - y0), ox:ox + (x1 - x0)]
+    total = float(w.sum())
+    if total <= 0:
+        return milieu
+    return (x0 + 0.5 + float((w.sum(axis=0) * np.arange(w.shape[1])).sum()) / total,
+            y0 + 0.5 + float((w.sum(axis=1) * np.arange(w.shape[0])).sum()) / total)
+
+
+def decaler(morceau, x, y, remplissage):
+    """Morceau d'image à poser en (x, y) au centième de pixel près : (morceau décalé de la partie fractionnaire
+    par interpolation bicubique, position entière où le coller)."""
+    from PIL import Image
+    gx, gy = math.floor(x), math.floor(y)
+    fx, fy = x - gx, y - gy
+    if fx < 0.02 and fy < 0.02:
+        return morceau, (gx, gy)
+    if morceau.mode == "L" and isinstance(remplissage, tuple):
+        remplissage = sum(remplissage) // len(remplissage)
+    taille = (morceau.width + 1, morceau.height + 1)
+    return morceau.transform(taille, Image.AFFINE, (1, 0, -fx, 0, 1, -fy), resample=Image.BICUBIC,
+                             fillcolor=remplissage), (gx, gy)
+
 
 def _decouper(gris, boite, mot):
     """Lettres d'un mot découpées d'après les colonnes sans encre : [(c, x0, y0, x1, y1)] ou None si le
@@ -311,8 +424,10 @@ class BanqueGlyphes:
         self._valides, self._police, self._modeles, self._derivees = {}, None, {}, {}
         self.glyphes = {}  # lettre -> [(image, haut, bas, largeur, n° de ligne)] (haut/bas : par rapport à la base)
         self.mots = []     # [(x0, y0, x1, y1, mot, [(c, x0, y0, x1, y1)], n° de ligne)] mots bien découpés
-        self.paires = []   # (a, b, blanc mesuré en pixels, n° de ligne) : lettres voisines dans un mot
-        self.paires_mots = []  # (dernière lettre, première lettre du mot suivant, blanc, n° de ligne)
+        # (a, b, blanc mesuré en pixels, n° de ligne, distance entre les centres) : lettres voisines dans un mot
+        self.paires = []
+        self.paires_mots = []  # même chose pour la dernière lettre d'un mot et la première du mot suivant
+        self.centres = {}  # boîte (x0, y0, x1, y1) d'une lettre -> centre de gravité de son encre
         par_ligne = {}
         for i, mot in enumerate(donnees["text"]):
             if mot.strip():
@@ -333,6 +448,8 @@ class BanqueGlyphes:
                     decoupes.append(None)
                     continue  # mot ignoré
                 lettres_ligne += dedans
+                for b in dedans:
+                    self.centres[b[1:5]] = centre_encre(gris, b[1:5])
                 ecarts += [b[1] - a[3] for a, b in zip(dedans, dedans[1:])]
                 decoupes.append((x0, y0, x1, y1, mot, dedans))
             if len(lettres_ligne) < 3:
@@ -357,10 +474,13 @@ class BanqueGlyphes:
                 if d is None:
                     continue
                 self.mots.append(d + (numero,))
-                self.paires += [(a[0], b[0], b[1] - a[3], numero) for a, b in zip(d[5], d[5][1:])]
+                self.paires += [(a[0], b[0], b[1] - a[3], numero, self.centres[b[1:5]][0] - self.centres[a[1:5]][0])
+                                for a, b in zip(d[5], d[5][1:])]
             for a, b in zip(decoupes, decoupes[1:]):
                 if a is not None and b is not None and b[5][0][1] > a[5][-1][3]:
-                    self.paires_mots.append((a[5][-1][0], b[5][0][0], b[5][0][1] - a[5][-1][3], numero))
+                    u, v = a[5][-1], b[5][0]
+                    self.paires_mots.append((u[0], v[0], v[1] - u[3], numero,
+                                             self.centres[v[1:5]][0] - self.centres[u[1:5]][0]))
             for c, x0, y0, x1, y1 in lettres_ligne:
                 if x1 - x0 < 1 or y1 - y0 < 1:
                     continue
@@ -432,6 +552,7 @@ class BanqueGlyphes:
         courantes = candidates_polices()
         tri = sorted(((note(f, lettres[:8]) + (0.01 if f in courantes else 0), i, f)
                       for i, f in enumerate(toutes_polices())), reverse=True)
+        self._classement = [f for _n, _i, f in tri]  # polices de la plus ressemblante à la moins ressemblante
         finalistes = [f for _n, _i, f in tri[:6]]
         meilleure, note_max = None, -1
         for fichier in finalistes:
@@ -525,53 +646,153 @@ class BanqueGlyphes:
                 sx, dx = s, d
         else:
             sx, dx = s, d
-        # blancs entre lettres : dessin de la police, calé sur les blancs mesurés dans la page
-        paires = [(a, b, g) for a, b, g, n in self.paires if n in proches and g >= 0]  # g < 0 : découpe ratée
-        decalages = [g - sx * m.ecart(a, b) for a, b, g in paires]
-        decalages_mots = [g - sx * m.ecart_mot(a, b) for a, b, g, n in self.paires_mots if n in proches]
         # capitales et chiffres : leur hauteur par rapport aux minuscules varie d'une police à l'autre
         rapport_maj = 1.0
         if len(maj) >= 3:
             rapport_maj = statistics.median((h - d) / max(1e-6, s * f) for f, h in maj)
             rapport_maj = min(1.15, max(0.87, rapport_maj))
         modele = {"metrique": m, "s": s, "d": d, "sx": sx, "dx": dx, "rapport_maj": rapport_maj,
-                  "o": statistics.median(decalages) if len(decalages) >= 4 else -dx,
-                  "o_mot": statistics.median(decalages_mots) if len(decalages_mots) >= 2 else None}
-        mots_paires = [(a, b, g) for a, b, g, n in self.paires_mots if n in proches and g > 0]
-        modele["approche"] = self._approche(m, modele, paires, mots_paires)
+                  "decalage_base": self._decalage_base(m, s, rapport_maj, proches)}
+        espacement = self.police_espacement(proches)
+        modele["metrique_esp"] = m if espacement == fichier else Metrique(espacement)
+        modele.update(self._approche(modele["metrique_esp"], modele, proches))
+        modele["largeurs"] = self._largeurs(modele["metrique_esp"], modele, proches, cible)
         modele.update(self._degradation(m, modele, proches))
         self._modeles[cle] = modele
         return modele
 
-    @staticmethod
-    def _approche(m, modele, paires, mots_paires=()):
-        """Blanc propre à chaque lettre, à gauche (L) et à droite (R), appris sur les paires de lettres voisines
-        de la page (blanc mesuré ≈ R(a) + L(b)), en partant du dessin de la police (qui sert aussi pour les
-        lettres jamais vues côte à côte)."""
-        sx, o = modele["sx"], modele["o"]
+    def _decalage_base(self, m, s, rapport_maj, proches):
+        """Écart (pixels) entre la ligne d'écriture estimée d'après le bas des boîtes de l'OCR (un peu sous la vraie :
+        le flou déborde) et la vraie, mesuré sur les centres de gravité des lettres : sert à poser les lettres
+        dessinées exactement à la hauteur des vraies."""
+        ecarts = []
+        for _x0, _y0, _x1, _y1, _mot, lettres, n in self.mots:
+            if n not in proches:
+                continue
+            ligne = self.lignes[n]
+            for c, *boite in lettres:
+                if not c.isalnum() or tuple(boite) not in self.centres:
+                    continue
+                cx, cy = self.centres[tuple(boite)]
+                k = rapport_maj if (c.isupper() or c.isdigit()) else 1.0
+                ecarts.append(cy - self.base(ligne, cx) - s * k * m.centre_y(c))
+        return statistics.median(ecarts) if len(ecarts) >= 10 else 0.0
+
+    def police_espacement(self, proches):
+        """Police dont les avances reproduisent le mieux l'écartement des lettres de la page, cherchée parmi les
+        polices les plus ressemblantes par la forme (la police du document est souvent absente de l'ordinateur,
+        mais une police aux mêmes avances y est presque toujours : Arial pour Helvetica…)."""
+        fichier, _ = self.police()
+        paires = [(a, b, dc) for a, b, g, n, dc in self.paires if n in proches and dc > 0]
+        if len(paires) < 20:
+            return fichier
+        candidates = []
+        for f in list(getattr(self, "_classement", [])[:20]) + candidates_polices():
+            if f not in candidates:
+                candidates.append(f)
+        try:
+            reference = ecart_espacement(fichier, paires)
+        except Exception:  # noqa: BLE001
+            return fichier
+        meilleure, ecart_min = fichier, reference
+        for f in candidates:
+            try:
+                e = ecart_espacement(f, paires)
+            except Exception:  # noqa: BLE001 — police illisible
+                continue
+            if e is not None and (ecart_min is None or e < ecart_min):
+                meilleure, ecart_min = f, e
+        # une autre police que celle du dessin seulement si elle est nettement meilleure
+        if meilleure != fichier and reference is not None and ecart_min > 0.9 * reference:
+            return fichier
+        return meilleure
+
+    def _approche(self, m, modele, proches):
+        """Écartement des lettres, mesuré entre les CENTRES des lettres voisines de la page (insensible au flou
+        et au seuil qui élargissent ou rétrécissent les lettres) : distance ≈ échelle × dessin de la police
+        (avance de « a », crénage, milieux des deux lettres) + un petit écart propre à chaque lettre, appris
+        sur la page (à gauche et à droite), + l'espace entre deux mots appris sur chaque ligne. Le crénage de la
+        police (« Wa », « Te » rapprochés) n'est appliqué que si la page montre que son logiciel l'appliquait."""
+        def police(a, b):
+            return m.avance(a) + m.centre(b) - m.centre(a)
+
+        def police_mot(a, b):
+            return m.avance(a) + m.avance(" ") + m.centre(b) - m.centre(a)
+        paires = [(a, b, dc, police(a, b), m.crenage(a, b)) for a, b, g, n, dc in self.paires if n in proches and dc > 0]
+        paires = [p for p in paires if p[3] > 0]
+        echelle = modele["sx"]
+        # échelle sur les paires sans crénage (le crénage est appris à part)
+        simples = [p for p in paires if abs(p[4]) < 0.01 * Metrique.EM] or paires
+        approche = 0.0
+        if len(simples) >= 6:
+            # échelle horizontale et approche (lettres espacées ou serrées par le logiciel) : distance ≈ échelle ×
+            # dessin + approche, moindres carrés avec l'approche ramenée vers 0 quand elle est mal déterminée
+            # (police à chasse fixe : toutes les distances se ressemblent), points aberrants écartés
+            gardes = simples
+            for _ in range(3):
+                n = len(gardes)
+                sf = sum(p[3] for p in gardes)
+                sff = sum(p[3] ** 2 for p in gardes)
+                sd = sum(p[2] for p in gardes)
+                sdf = sum(p[2] * p[3] for p in gardes)
+                rappel = n * 4.0  # attache de l'approche à 0
+                det = sff * (n + rappel) - sf * sf
+                if det <= 0:
+                    echelle, approche = sdf / sff, 0.0
+                else:
+                    echelle = (sdf * (n + rappel) - sf * sd) / det
+                    approche = (sff * sd - sf * sdf) / det
+                residus = [abs(p[2] - echelle * p[3] - approche) for p in simples]
+                limite = 3 * statistics.median(residus) + 0.5
+                gardes = [p for p, e in zip(simples, residus) if e <= limite] or simples
+            if not 0.8 * modele["s"] <= echelle <= 1.25 * modele["s"]:
+                echelle, approche = modele["sx"], 0.0
+        # crénage : part du crénage de la police retrouvée dans les distances mesurées (0 : pas de crénage)
+        crenees = [(p[2] - echelle * p[3] - approche, echelle * p[4]) for p in paires if abs(echelle * p[4]) >= 0.3]
+        crenees = [(e, k) for e, k in crenees if abs(e) <= 3 * abs(k) + 1]
+        crenage = 0.5  # sans indice sur la page : moitié du crénage (erreur divisée par deux dans les deux cas)
+        if len(crenees) >= 3:
+            crenage = min(1.0, max(0.0, sum(e * k for e, k in crenees) / sum(k * k for e, k in crenees)))
+        # écart propre à chaque lettre (à droite de « a », à gauche de « b ») : distance mesurée ≈ prévue + R(a)
+        # + L(b), ramené vers 0 quand une lettre est peu vue (évite d'apprendre le bruit)
         gauche, droite = {}, {}
+        residus = [(a, b, dc - echelle * (f + crenage * k) - approche) for a, b, dc, f, k in paires]
+        residus = [(a, b, e) for a, b, e in residus if abs(e) <= max(2.0, 0.25 * modele["s"] * Metrique.EM)]
+        for a, b, _e in residus:
+            droite.setdefault(a, 0.0)
+            gauche.setdefault(b, 0.0)
+        poids = 2.0
+        for _ in range(10):
+            for c in droite:
+                r = [e - gauche[b] for a, b, e in residus if a == c]
+                droite[c] = sum(r) / (len(r) + poids)
+            for c in gauche:
+                r = [e - droite[a] for a, b, e in residus if b == c]
+                gauche[c] = sum(r) / (len(r) + poids)
+        # espace entre deux mots : sur la ligne même quand elle en a assez (texte justifié), sinon sur la page
+        mots = [(n, dc - echelle * police_mot(a, b) - droite.get(a, 0.0) - gauche.get(b, 0.0))
+                for a, b, g, n, dc in self.paires_mots if n in proches and dc > 0]
+        espace = statistics.median(e for _n, e in mots) if len(mots) >= 3 else None
+        par_ligne = {}
+        for n, e in mots:
+            par_ligne.setdefault(n, []).append(e)
+        espaces = {n: statistics.median(v) for n, v in par_ligne.items() if len(v) >= 3}
+        return {"echelle": echelle, "approche": approche, "crenage": crenage, "gauche": gauche, "droite": droite,
+                "espace": espace, "espaces_ligne": espaces}
 
-        def lf(c):
-            return sx * m.boite(c)[0] + o / 2
-
-        def rf(c):
-            return sx * (m.avance(c) - m.boite(c)[2]) + o / 2
-        for a, b, _g in paires:
-            droite.setdefault(a, rf(a))
-            gauche.setdefault(b, lf(b))
-        poids = 1.5  # attache au dessin de la police (évite d'apprendre le bruit)
-        for _ in range(12):
-            for c in list(droite):
-                residus = [g - gauche[b] - m.crenage(a, b) * sx for a, b, g in paires if a == c]
-                droite[c] = (sum(residus) + poids * rf(c)) / (len(residus) + poids)
-            for c in list(gauche):
-                residus = [g - droite[a] - m.crenage(a, b) * sx for a, b, g in paires if b == c]
-                gauche[c] = (sum(residus) + poids * lf(c)) / (len(residus) + poids)
-        # espace entre deux mots : blanc mesuré ≈ R(a) + espace + L(b)
-        espace = None
-        if len(mots_paires) >= 3:
-            espace = statistics.median(g - droite.get(a, rf(a)) - gauche.get(b, lf(b)) for a, b, g in mots_paires)
-        return {"gauche": gauche, "droite": droite, "espace": espace}
+    def _largeurs(self, m, modele, proches, cible):
+        """Largeur habituelle de l'encre de chaque lettre (pixels) : celle des vraies lettres de la page, sinon
+        celle de la police à l'échelle, élargie comme les lettres de la page (flou, seuil)."""
+        largeurs, ecarts = {}, []
+        for c in self.glyphes:
+            liste = [g[3] * cible["xh"] / self.lignes[g[4]]["xh"] for g in self.valides(c) if g[4] in proches]
+            if liste:
+                largeurs[c] = statistics.median(liste)
+                b = m.boite(c)
+                if c.isalnum() and b[2] > b[0]:
+                    ecarts.append(largeurs[c] - modele["echelle"] * (b[2] - b[0]))
+        largeurs[None] = statistics.median(ecarts) if len(ecarts) >= 3 else 0.0
+        return largeurs
 
     def _noirceur(self, crop, fond, encre):
         """Noirceur 0..1 de chaque pixel (0 = papier, 1 = encre pleine)."""
@@ -601,11 +822,22 @@ class BanqueGlyphes:
         bas_l = np.array([0.0, 0.1, 0.2, 0.3, 0.4])
         haut_l = np.array([0.5, 0.6, 0.75, 0.9, 1.0])
         erreurs = np.zeros((len(flous), len(graisses), len(bas_l), len(haut_l)))
+        # grain de l'encre : pixels du cœur des vraies lettres ; une lettre dessinée n'est jamais plus noire
+        # que ce cœur (« plein » : sa noirceur moyenne), le réglage du trait en tient compte
         encres = []
         for c, g in exemples:
             vrai = self._noirceur(g[0], fond, encre)
             px = np.asarray(g[0].convert("RGB"), dtype=np.float32).reshape(-1, 3)
             encres += [tuple(int(v) for v in p) for p in px[vrai.reshape(-1) > 0.85][:40]]
+        plein = 1.0
+        if encres:
+            moyenne = np.asarray(encres, dtype=np.float32).mean(axis=0).sum() / 3
+            plein = float(np.clip((sum(fond) / 3 - moyenne) / max(1.0, sum(fond) / 3 - sum(encre) / 3), 0.5, 1.0))
+        quantite = np.zeros(erreurs.shape)  # encre dessinée, pour la comparer à l'encre vraie
+        total_vrai = 0.0
+        for c, g in exemples:
+            vrai = self._noirceur(g[0], fond, encre)
+            total_vrai += float(vrai.sum())
             for i, flou in enumerate(flous):
                 for gi, graisse in enumerate(graisses):
                     alpha = self._aligne(m, modele, c, flou, vrai, graisse)
@@ -616,9 +848,14 @@ class BanqueGlyphes:
                             if haut <= bas + 0.15:
                                 erreurs[i, gi, j, k] += 1e9
                                 continue
-                            essai = np.clip((alpha - bas) / (haut - bas), 0, 1)
+                            essai = plein * np.clip((alpha - bas) / (haut - bas), 0, 1)
                             erreurs[i, gi, j, k] += float(np.abs(essai - vrai).mean())
-        i, gi, j, k = np.unravel_index(int(np.argmin(erreurs)), erreurs.shape)
+                            quantite[i, gi, j, k] += float(essai.sum())
+        # parmi les réglages presque aussi fidèles que le meilleur, celui qui met autant d'encre que la page
+        # (l'écart pixel à pixel favorise un trait trop fin dès que les formes diffèrent un peu)
+        proches_min = erreurs <= erreurs.min() * 1.03
+        ecart_encre = np.where(proches_min, np.abs(quantite / max(total_vrai, 1e-6) - 1), np.inf)
+        i, gi, j, k = np.unravel_index(int(np.argmin(ecart_encre)), erreurs.shape)
         reglage.update(flou=flous[i], graisse=graisses[gi], bas=float(bas_l[j]), haut=float(haut_l[k]))
         if encres:
             reglage["encres"] = encres
@@ -868,38 +1105,45 @@ class BanqueGlyphes:
                 "modele": self.modele(cible), "lum_fond": lum_fond, "lum_encre": min(sum(encre) / 3, lum_fond - 30),
                 "encre": encre, "fond": fond, "recopiees": 0, "reconstruites": [], "dessinees": [], "zones_jpeg": []}
 
-    def blanc(self, r, a, b, entre_mots=False):
-        """Blanc (pixels) entre l'encre de la lettre « a » et celle de « b »."""
+    def largeur(self, r, c):
+        """Largeur habituelle (pixels) de l'encre de la lettre « c » sur la ligne à écrire."""
         modele = r["modele"]
-        m = modele["metrique"]
-        if not a or not b:
-            return r["cible"]["espace"] if entre_mots else r["cible"]["ecart"]
-        ap = modele["approche"]
+        largeurs = modele["largeurs"]
+        if c in largeurs:
+            return largeurs[c]
+        b = modele["metrique_esp"].boite(c)
+        return max(1.0, modele["echelle"] * (b[2] - b[0]) + largeurs[None])
+
+    def distance(self, r, a, b, entre_mots=False):
+        """Distance (pixels) entre le centre de la lettre « a » et celui de « b » qui la suit."""
+        modele = r["modele"]
+        m = modele["metrique_esp"]
+        prevue = m.avance(a) + m.centre(b) - m.centre(a)
         if entre_mots:
-            if ap.get("espace") is not None:
-                droite = ap["droite"].get(a, modele["sx"] * (m.avance(a) - m.boite(a)[2]) + modele["o"] / 2)
-                gauche = ap["gauche"].get(b, modele["sx"] * m.boite(b)[0] + modele["o"] / 2)
-                return max(1.0, droite + ap["espace"] + gauche)
-            if modele["o_mot"] is None:
-                return r["cible"]["espace"]
-            return max(1.0, modele["sx"] * m.ecart_mot(a, b) + modele["o_mot"])
-        droite = ap["droite"].get(a, modele["sx"] * (m.avance(a) - m.boite(a)[2]) + modele["o"] / 2)
-        gauche = ap["gauche"].get(b, modele["sx"] * m.boite(b)[0] + modele["o"] / 2)
-        return max(-1.0, droite + gauche + modele["sx"] * m.crenage(a, b))
+            espace = modele["espaces_ligne"].get(r["rang"], modele["espace"])
+            if espace is None:  # trop peu de mots sur la page : espace de la police, calé sur la ligne
+                espace = r["cible"]["espace"] - modele["echelle"] * (m.avance(a) - m.boite(a)[2] + m.boite(b)[0]
+                                                                     + m.avance(" ")) + modele["largeurs"][None]
+            prevue += m.avance(" ")
+        else:
+            espace = modele["approche"]
+            prevue += modele["crenage"] * m.crenage(a, b)
+        return (modele["echelle"] * prevue + espace + modele["droite"].get(a, 0.0) + modele["gauche"].get(b, 0.0))
 
-    def marge_gauche(self, r, c):
-        """Blanc avant l'encre de la lettre « c » (appris sur la page, sinon dessin de la police)."""
+    def centre_depuis_origine(self, r, c):
+        """Centre de l'encre de la lettre « c » par rapport à l'origine du mot (pixels)."""
         modele = r["modele"]
-        return modele["approche"]["gauche"].get(c, modele["sx"] * modele["metrique"].boite(c)[0] + modele["o"] / 2)
+        return modele["echelle"] * modele["metrique_esp"].centre(c) + modele["gauche"].get(c, 0.0)
 
-    def ecrire(self, image, x, mot, r):
-        """Écrit un mot dont l'encre commence en x (pixels de l'image) sur la ligne r["cible"].
-        Renvoie la fin de l'encre du mot."""
+    def ecrire(self, image, centre, mot, r):
+        """Écrit un mot sur la ligne r["cible"], le centre de l'encre de sa première lettre en « centre » (pixels
+        de l'image, au centième près) ; chaque lettre est posée au centième de pixel près (décalage bicubique).
+        Renvoie le centre de la dernière lettre."""
         cible = r["cible"]
         for i, c in enumerate(mot):
             if i:
-                x += self.blanc(r, mot[i - 1], c)
-            base = self.base(cible, x)
+                centre += self.distance(r, mot[i - 1], c)
+            base = self.base(cible, centre)
             candidats = self.valides(c)
             reconstruite = False
             if not candidats:
@@ -907,51 +1151,56 @@ class BanqueGlyphes:
                 reconstruite = bool(candidats)
             if candidats:
                 memes = [g for g in candidats if g[4] == r["rang"]] or candidats
-                crop, haut, _bas, largeur, num = r["hasard"].choice(memes)
+                crop, haut, _bas, _largeur, num = r["hasard"].choice(memes)
                 k = cible["xh"] / self.lignes[num]["xh"]
                 if abs(k - 1) > 0.04:
                     from PIL import Image
                     crop = crop.resize((max(1, round(crop.width * k)), max(1, round(crop.height * k))), Image.LANCZOS)
-                    haut, largeur = haut * k, largeur * k
+                    haut = haut * k
+                cx, _cy = centre_encre(crop.convert("L"), (1, 1, crop.width - 1, crop.height - 1))
+                crop, position = decaler(crop, centre - cx, base + haut, r["fond"])
                 lf, le = r["lum_fond"], r["lum_encre"]
                 # opacité = noirceur du pixel : l'usure, les manques et le grain de l'encre sont gardés
                 # (le papier de la lettre découpée n'est pas recopié : seuls les pixels un peu encrés comptent)
                 masque = crop.convert("L").point(
                     lambda v: max(0, min(255, int((2.2 * (lf - v) / max(1, lf - le) - 0.2) * 255))))
-                image.paste(crop, (round(x - 1), round(base + haut)), masque)
-                x += largeur
+                image.paste(crop, position, masque)
                 if reconstruite:
                     r["reconstruites"].append(c)
                 else:
                     r["recopiees"] += 1
             else:
-                x = self._ecrire_dessinee(image, x, base, c, r)
+                self._ecrire_dessinee(image, centre, base, c, r)
                 r["dessinees"].append(c)
-        return x
+        return centre
 
-    def _ecrire_dessinee(self, image, x, base, c, r):
-        """Lettre absente de la page : dessinée dans la police, floutée et encrée comme le scan."""
+    def _ecrire_dessinee(self, image, centre, base, c, r):
+        """Lettre absente de la page : dessinée dans la police, floutée et encrée comme le scan, le milieu de
+        son encre posé en « centre »."""
         import numpy as np
         modele = r["modele"]
-        # position au quart de pixel : l'origine est calée pour que l'encre commence en x
-        b = modele["metrique"].boite(c)
-        origine_x = x - modele["sx"] * b[0]
+        # position au quart de pixel : l'origine est calée pour que le centre de gravité de l'encre dessinée
+        # (taille, étirement et capitales compris) tombe en « centre »
+        essai = self.dessiner(modele["metrique"], modele, c, modele["flou"], absolu=True)
+        if essai is None:
+            return
+        alpha, (ox, _oy), (gx, _gy) = essai
+        origine_x = centre - (gx + 0.5 - ox)  # gx : rang du pixel ; son milieu est à gx + 0,5
+        base += modele.get("decalage_base", 0.0)  # vraie ligne d'écriture
         dessin = self.dessiner(modele["metrique"], modele, c, modele["flou"], decalage=origine_x % 1,
                                decalage_y=base % 1, absolu=True)
         if dessin is None:
-            return x + r["cible"]["espace"] / 2
+            return
         alpha, (ox, oy), _ = dessin
         alpha = np.clip((alpha - modele["bas"]) / max(0.05, modele["haut"] - modele["bas"]), 0, 1)
-        colonnes = np.where(alpha.max(axis=0) > 0.5)[0]
-        if not len(colonnes):
-            return x + r["cible"]["espace"] / 2
+        if not (alpha > 0.5).any():
+            return
         # origine posée au quart de pixel près (le calque est déjà décalé de la partie fractionnaire)
         gauche = int(round(origine_x - ox))
         haut = int(round(base - oy))
         region = (gauche, haut, gauche + alpha.shape[1], haut + alpha.shape[0])
-        fin_encre = gauche + int(colonnes[-1]) + 1
         if region[0] < 0 or region[1] < 0 or region[2] > image.width or region[3] > image.height:
-            return fin_encre
+            return
         papier = np.asarray(image.crop(region).convert("RGB"), dtype=np.float32)
         encres = modele.get("encres") or [r["encre"]]
         hasard = r["hasard"]
@@ -961,7 +1210,6 @@ class BanqueGlyphes:
         from PIL import Image
         image.paste(Image.fromarray(np.clip(sortie, 0, 255).astype("uint8"), "RGB"), region[:2])
         r["zones_jpeg"].append(region)
-        return fin_encre
 
     def finir(self, image, r):
         """Lettres dessinées : passées par la même compression JPEG que le scan (petits défauts identiques)."""
@@ -1000,14 +1248,16 @@ def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
     rien ne change. mots : [(x0, y0, x1, y1, mot)] en pixels de l'image."""
     import difflib
     # boîtes exactes des mots dans l'image (lettres découpées), plutôt que celles de l'OCR de la page
-    exacts = []
+    exacts, decoupes = [], []
     for m in mots:
         trouve = banque.lettres_du_mot(m[:4])
         if trouve and trouve[0] == m[4]:
             lettres = trouve[1]
             exacts.append((lettres[0][1], min(l[2] for l in lettres), lettres[-1][3], max(l[4] for l in lettres), m[4]))
+            decoupes.append(lettres)
         else:
             exacts.append(m)
+            decoupes.append(None)
     mots = exacts
     anciens = [m[4] for m in mots]
     nouveaux = nouveau.split()
@@ -1028,46 +1278,103 @@ def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
     haut_bande = max(0, boite[1] - 3)
     bande = image.crop((0, haut_bande, image.width, min(image.height, boite[3] + 3)))  # pixels d'origine
 
-    def recopier(x0, x1, x_dest):
-        """Colonnes [x0, x1) d'origine posées en x_dest (même hauteur par rapport à la ligne d'écriture)."""
-        dy = banque.base(cible, x_dest) - banque.base(cible, x0)
-        image.paste(bande.crop((int(x0), 0, int(x1), bande.height)), (int(round(x_dest)), int(round(haut_bande + dy))))
+    def recopier(x0, x1, decalage):
+        """Colonnes [x0, x1) d'origine décalées de « decalage » pixels (au centième près), à la même hauteur par
+        rapport à la ligne d'écriture."""
+        x0, x1 = max(0, int(x0)), min(bande.width, int(x1))
+        if x1 <= x0:
+            return
+        dy = banque.base(cible, x0 + decalage) - banque.base(cible, x0)
+        morceau, position = decaler(bande.crop((x0, 0, x1, bande.height)), x0 + decalage, haut_bande + dy, fond)
+        image.paste(morceau, position)
 
+    gris_bande = bande.convert("L")
+
+    def decalages(mot):
+        """Centre de chaque lettre du mot par rapport à son origine, d'après le modèle de l'écriture."""
+        d = [banque.centre_depuis_origine(r, mot[0])]
+        for a, b in zip(mot, mot[1:]):
+            d.append(d[-1] + banque.distance(r, a, b))
+        return d
+
+    def origine_globale(i):
+        """Origine d'un ancien mot que l'OCR n'a pas su découper en lettres : le centre de gravité de toute son
+        encre (mesuré au centième de pixel) comparé à celui que donne le modèle."""
+        x0, y0, x1, y1, mot = mots[i]
+        cx, _ = centre_encre(gris_bande, (x0, max(0, y0 - haut_bande), x1, max(1, y1 - haut_bande)))
+        m = r["modele"]["metrique_esp"]
+        masses = [m.masse(c) for c in mot]
+        if sum(masses) <= 0:
+            return x0 - banque.centre_depuis_origine(r, mot[0]) + banque.largeur(r, mot[0]) / 2
+        return cx - sum(p * d for p, d in zip(masses, decalages(mot))) / sum(masses)
+
+    def centre_lettre(i, rang, mot):
+        """Centre de l'encre de la lettre n° rang de l'ancien mot i (déduit de tout le mot s'il n'est pas découpé)."""
+        lettres = decoupes[i]
+        if lettres is not None and len(lettres) == len(mot):
+            b = lettres[rang]
+            return banque.centres.get(b[1:5], ((b[1] + b[3]) / 2, 0))[0]
+        return origine_globale(i) + decalages(mot)[rang]
+
+    def origine_du_mot(i):
+        """Origine de l'ancien mot i, estimée sur ses premières lettres (une seule lettre de forme un peu
+        différente dans la police de l'ordinateur ne fausse pas tout le mot)."""
+        mot, lettres = anciens[i], decoupes[i]
+        if lettres is None or len(lettres) != len(mot):
+            return origine_globale(i)
+        decalage = banque.centre_depuis_origine(r, mot[0])
+        estimations = []
+        for t in range(min(4, len(mot))):
+            if t:
+                decalage += banque.distance(r, mot[t - 1], mot[t])
+            estimations.append(centre_lettre(i, t, mot) - decalage)
+        return statistics.median(estimations)
+
+    # état de l'écriture : centre de la dernière lettre posée (ou origine du premier mot changé)
+    etat = {"centre": None, "lettre": None, "origine": None, "decalage": 0.0}
     if i_ancien < len(mots):
-        x = mots[i_ancien][0]
-        # même point de départ du mot que l'ancien, mais chaque lettre a sa propre marge (un W commence plus
+        # le premier mot changé part de l'origine de l'ancien (chaque lettre a sa marge : un W commence plus
         # près du bord qu'un B)
-        ancienne, neuve = anciens[i_ancien][0], nouveaux[j_nouveau][0]
-        if ancienne != neuve:
-            x += banque.marge_gauche(r, neuve) - banque.marge_gauche(r, ancienne)
-    else:
-        x = mots[-1][2] + banque.blanc(r, anciens[-1][-1], nouveaux[j_nouveau][0], entre_mots=True)
+        etat["origine"] = origine_du_mot(i_ancien)
+        efface = mots[i_ancien][0]
+        if j_nouveau < len(nouveaux):  # (sinon : mots supprimés en fin de ligne, rien à écrire)
+            neuve = nouveaux[j_nouveau][0]
+            efface = min(efface, etat["origine"] + banque.centre_depuis_origine(r, neuve) - banque.largeur(r, neuve) / 2 - 1)
+    else:  # mots ajoutés au bout de la ligne
+        etat.update(centre=centre_lettre(len(mots) - 1, -1, anciens[-1]), lettre=anciens[-1][-1])
+        efface = mots[-1][2] + 1
     fin = max(m[2] for m in mots) + 2
-    effacer(image, (x - 1, boite[1], fin, boite[3]), fond, encre)
+    effacer(image, (efface - 1, boite[1], fin, boite[3]), fond, encre)
+
+    def place(c, entre_mots):
+        """Centre voulu pour la lettre « c » posée après ce qui précède."""
+        if etat["lettre"] is None:
+            return etat["origine"] + banque.centre_depuis_origine(r, c)
+        return etat["centre"] + banque.distance(r, etat["lettre"], c, entre_mots)
+
     precedent = None  # rang de l'ancien mot recopié juste avant
     for j in range(j_nouveau, len(nouveaux)):
         mot = nouveaux[j]
         k = identiques.get(j)
-        if j > j_nouveau:
-            if k is not None and precedent is not None and k == precedent + 1:
-                x += mots[k][0] - mots[precedent][2]  # espace d'origine
-            else:
-                x += banque.blanc(r, nouveaux[j - 1][-1], mot[0], entre_mots=True)
+        entre_mots = etat["lettre"] is not None
         if k is not None:
-            recopier(mots[k][0] - 1, mots[k][2] + 1, x - 1)
-            x += mots[k][2] - mots[k][0]
+            if precedent is not None and k == precedent + 1:
+                d = etat["decalage"]  # espace d'origine
+            else:
+                d = place(mot[0], entre_mots) - centre_lettre(k, 0, mot)
+            recopier(mots[k][0] - 1, mots[k][2] + 1, d)
+            etat.update(centre=centre_lettre(k, -1, mot) + d, lettre=mot[-1], decalage=d)
             r["recopiees"] += len(mot)
             precedent = k
             continue
         precedent = None
         ancien = remplaces.get(j)
-        lettres = None
-        if ancien is not None:
-            trouve = banque.lettres_du_mot(mots[ancien][:4])
-            if trouve and trouve[0] == anciens[ancien]:
-                lettres = trouve[1]
+        lettres = decoupes[ancien] if ancien is not None else None
+        if lettres is not None and len(lettres) != len(anciens[ancien]):
+            lettres = None  # découpe qui ne correspond pas au mot : le mot entier est réécrit
         if lettres is None:
-            x = banque.ecrire(image, x, mot, r)
+            centre = banque.ecrire(image, place(mot[0], entre_mots), mot, r)
+            etat.update(centre=centre, lettre=mot[-1])
             continue
         vieux = anciens[ancien]
         p = 0
@@ -1077,21 +1384,21 @@ def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
         while q < min(len(vieux), len(mot)) - p and vieux[-1 - q] == mot[-1 - q]:
             q += 1
         if p:  # début du mot gardé tel quel
-            recopier(lettres[0][1] - 1, lettres[p - 1][3] + 1, x - 1)
-            x += lettres[p - 1][3] - lettres[0][1]
+            d = place(mot[0], entre_mots) - centre_lettre(ancien, 0, vieux)
+            recopier(lettres[0][1] - 1, lettres[p - 1][3] + 1, d)
+            etat.update(centre=centre_lettre(ancien, p - 1, vieux) + d, lettre=mot[p - 1])
             r["recopiees"] += p
+            entre_mots = False
         milieu = mot[p:len(mot) - q]
         if milieu:
-            if p:
-                x += banque.blanc(r, mot[p - 1], milieu[0])
-            x = banque.ecrire(image, x, milieu, r)
+            centre = banque.ecrire(image, place(milieu[0], entre_mots), milieu, r)
+            etat.update(centre=centre, lettre=milieu[-1])
+            entre_mots = False
         if q:  # fin du mot gardée telle quelle
-            avant = mot[len(mot) - q - 1] if len(mot) - q - 1 >= 0 else None
-            if avant is not None:
-                x += banque.blanc(r, avant, mot[len(mot) - q])
-            debut = lettres[len(vieux) - q]
-            recopier(debut[1] - 1, lettres[-1][3] + 1, x - 1)
-            x += lettres[-1][3] - debut[1]
+            premiere = len(vieux) - q
+            d = place(mot[len(mot) - q], entre_mots) - centre_lettre(ancien, premiere, vieux)
+            recopier(lettres[premiere][1] - 1, lettres[-1][3] + 1, d)
+            etat.update(centre=centre_lettre(ancien, -1, vieux) + d, lettre=mot[-1])
             r["recopiees"] += q
     banque.finir(image, r)
     return banque.explication(r)

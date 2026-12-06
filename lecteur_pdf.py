@@ -2659,21 +2659,30 @@ class LecteurPDF(tk.Frame):
         def calculer():
             texte = etat["demande"]
             etat["travail"] = True
+            resultat = {}
 
-            def travail():
+            def travail():  # fil de fond : aucun appel à Tk ici (sur Mac, Tk plante s'il est appelé d'un autre fil)
                 try:
-                    avant, apres, explication = pdf.apercu(ligne, texte, scan=scan)
-                    self.after(0, lambda: montrer(avant, apres, explication, texte))
+                    resultat["ok"] = pdf.apercu(ligne, texte, scan=scan)
                 except Exception as e:  # noqa: BLE001
-                    message = f"Aperçu indisponible : {e}"
-                    self.after(0, lambda: info.winfo_exists() and info.configure(text=message))
-                finally:
-                    def fini():
-                        etat["travail"] = False
-                        if cadre.winfo_exists() and etat["demande"] != texte:
-                            calculer()
-                    self.after(0, fini)
+                    resultat["erreur"] = f"Aperçu indisponible : {e}"
+                resultat["fini"] = True
+
+            def attendre():  # fil de la fenêtre : relève le résultat quand il est prêt
+                if not resultat.get("fini"):
+                    self.after(80, attendre)
+                    return
+                etat["travail"] = False
+                if not cadre.winfo_exists():
+                    return
+                if "ok" in resultat:
+                    montrer(*resultat["ok"], texte)
+                else:
+                    info.configure(text=resultat.get("erreur", "Aperçu indisponible"))
+                if etat["demande"] != texte:
+                    calculer()
             threading.Thread(target=travail, daemon=True).start()
+            self.after(80, attendre)
 
         def changement(*_):
             if etat["minuterie"]:
