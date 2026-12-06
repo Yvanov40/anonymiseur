@@ -296,7 +296,6 @@ def _droite(points):
 
 def effacer(image, boite, fond, encre):
     """Efface une zone d'un scan avec le vrai fond voisin (grain du papier gardé) quand c'est possible."""
-    from PIL import ImageDraw
     x0, y0, x1, y1 = (int(v) for v in boite)
     x0, y0 = max(0, x0), max(0, y0)
     x1, y1 = min(image.width, x1), min(image.height, y1)
@@ -304,14 +303,20 @@ def effacer(image, boite, fond, encre):
         return
     h = y1 - y0
     seuil = (sum(fond) / 3 + sum(encre) / 3) / 2 + (sum(fond) / 3 - sum(encre) / 3) * 0.25
+    # seuls l'encre et son halo sont effacés : le papier entre les lettres garde son grain d'origine
+    from PIL import ImageFilter
+    limite = sum(fond) / 3 - (sum(fond) / 3 - sum(encre) / 3) * 0.12
+    masque = image.crop((x0, y0, x1, y1)).convert("L").point(lambda v: 255 if v < limite else 0)
+    masque = masque.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(0.8))
     for sy in (y0 - h - 1, y1 + 1):  # bande juste au-dessus, sinon juste au-dessous (interligne)
         if sy < 0 or sy + h > image.height:
             continue
         bande = image.crop((x0, sy, x1, sy + h))
         if min(bande.convert("L").getdata()) >= seuil:
-            image.paste(bande, (x0, y0))
+            image.paste(bande, (x0, y0), masque)
             return
-    ImageDraw.Draw(image).rectangle((x0, y0, x1, y1), fill=fond)
+    from PIL import Image
+    image.paste(Image.new(image.mode, (x1 - x0, h), fond if image.mode == "RGB" else sum(fond) // 3), (x0, y0), masque)
 
 
 def qualite_jpeg(flux):
@@ -1150,14 +1155,7 @@ class BanqueGlyphes:
                 candidats = self.derivee(c, cible)
                 reconstruite = bool(candidats)
             if candidats:
-                memes = [g for g in candidats if g[4] == r["rang"]] or candidats
-                crop, haut, _bas, _largeur, num = r["hasard"].choice(memes)
-                k = cible["xh"] / self.lignes[num]["xh"]
-                if abs(k - 1) > 0.04:
-                    from PIL import Image
-                    crop = crop.resize((max(1, round(crop.width * k)), max(1, round(crop.height * k))), Image.LANCZOS)
-                    haut = haut * k
-                cx, _cy = centre_encre(crop.convert("L"), (1, 1, crop.width - 1, crop.height - 1))
+                crop, haut, cx = self._exemplaire(candidats, r, centre, base)
                 crop, position = decaler(crop, centre - cx, base + haut, r["fond"])
                 lf, le = r["lum_fond"], r["lum_encre"]
                 # opacité = noirceur du pixel : l'usure, les manques et le grain de l'encre sont gardés
@@ -1173,6 +1171,33 @@ class BanqueGlyphes:
                 self._ecrire_dessinee(image, centre, base, c, r)
                 r["dessinees"].append(c)
         return centre
+
+    def _exemplaire(self, candidats, r, centre, base):
+        """(image, haut, centre de l'encre) de l'exemplaire de la lettre à recopier : de préférence sur la même
+        ligne, et tombant presque pile sur la fraction de pixel voulue (moins de rééchantillonnage, donc un trait
+        aussi net que l'original) ; un peu de hasard entre exemplaires équivalents."""
+        from PIL import Image
+        cible = r["cible"]
+        if not hasattr(self, "_centres_crops"):
+            self._centres_crops = {}
+        notes = []
+        for g in candidats:
+            crop, haut, _bas, _largeur, num = g
+            k = cible["xh"] / self.lignes[num]["xh"]
+            cle = (id(crop), round(k, 3))
+            if cle not in self._centres_crops:
+                if abs(k - 1) > 0.04:
+                    crop = crop.resize((max(1, round(crop.width * k)), max(1, round(crop.height * k))), Image.LANCZOS)
+                    haut = haut * k
+                cx, _cy = centre_encre(crop.convert("L"), (1, 1, crop.width - 1, crop.height - 1))
+                self._centres_crops[cle] = (crop, haut, cx)
+            crop, haut, cx = self._centres_crops[cle]
+            fx = (centre - cx) % 1
+            fy = (base + haut) % 1
+            phase = min(fx, 1 - fx) + min(fy, 1 - fy)
+            notes.append((phase + (0 if num == r["rang"] else 0.5) + r["hasard"].random() * 0.15, crop, haut, cx))
+        _n, crop, haut, cx = min(notes, key=lambda e: e[0])
+        return crop, haut, cx
 
     def _ecrire_dessinee(self, image, centre, base, c, r):
         """Lettre absente de la page : dessinée dans la police, floutée et encrée comme le scan, le milieu de
