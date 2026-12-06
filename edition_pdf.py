@@ -93,15 +93,6 @@ def police_standard(famille, flags=0, gras=False, italique=False):
 
 # ------------------------------------------------------------------ document
 
-# confusions classiques de l'OCR en français (le chiffre 1 lu comme un l)
-CORRECTIONS_OCR = {"ler": "1er", "lère": "1ère", "lre": "1re", "ler.": "1er.", "ler,": "1er,"}
-# « 1er » mal lu (« ter », « Ier », « 1e1 »…) : corrigé quand le mot suivant le confirme (1er mars, 1er étage…)
-MOIS = {"janvier", "février", "fevrier", "mars", "avril", "mai", "juin", "juillet", "août", "aout", "septembre",
-        "octobre", "novembre", "décembre", "decembre", "trimestre", "semestre", "étage", "alinéa", "jour", "janv.",
-        "févr.", "sept.", "oct.", "nov.", "déc."}
-PREMIER_MAL_LU = {"ter", "Ier", "Ter", "1e1", "1el", "ler", "Ler", "lcr", "1cr", "ier"}
-
-
 class Ligne:
     """Un morceau de texte modifiable : un « span » d'une page numérique (même police) ou une ligne OCR."""
 
@@ -248,6 +239,7 @@ class DocumentPDF:
         if pix.alpha:
             pix = pymupdf.Pixmap(pix, 0)
         image = Image.frombytes("RGB" if pix.n >= 3 else "L", (pix.width, pix.height), pix.samples).convert("L")
+        self._source_ocr = image
         dpi = image.width / cadre.width * 72
         if dpi < 280 or dpi > 420:
             k = 300 / dpi
@@ -266,7 +258,7 @@ class DocumentPDF:
                 lecture = None
             if lecture is not None:
                 image, dx, dy, k = lecture
-                mots_lus = A.mots_ocr(image)
+                mots_lus = A.mots_ocr(image, getattr(self, "_source_ocr", None))
             else:
                 image, dx, dy = A.rendu(page), 0, 0
                 mots_lus = A.mots_ocr(image)
@@ -278,14 +270,10 @@ class DocumentPDF:
                 k = page.rect.width / image.width
             par_ligne = {}
             for x0, y0, x1, y1, mot, ligne in mots_lus:
-                mot = CORRECTIONS_OCR.get(mot, mot)
                 par_ligne.setdefault(ligne, []).append((dx + x0 * k, dy + y0 * k, dx + x1 * k, dy + y1 * k, mot))
             lignes = []
             for mots in par_ligne.values():
                 mots.sort(key=lambda m: m[0])
-                for i in range(len(mots) - 1):
-                    if mots[i][4] in PREMIER_MAL_LU and mots[i + 1][4].lower().rstrip(",.;") in MOIS:
-                        mots[i] = mots[i][:4] + ("1er",)
                 rect = pymupdf.Rect(min(m[0] for m in mots), min(m[1] for m in mots),
                                     max(m[2] for m in mots), max(m[3] for m in mots))
                 lignes.append(Ligne(n, rect, " ".join(m[4] for m in mots), scan=True, mots=mots,

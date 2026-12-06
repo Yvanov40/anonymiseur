@@ -1,6 +1,7 @@
 """Fabrique l'application avec PyInstaller : python fabriquer.py
 Résultat : dist/Anonymiseur/ (Anonymiseur.exe + _internal/). Tesseract est ajouté ensuite
 dans dist/Anonymiseur/_internal/tesseract par le script de fabrication Windows."""
+import os
 import sys
 import PyInstaller.__main__
 
@@ -16,7 +17,8 @@ args = ["lancer.py", "--name", "Anonymiseur", "--onedir", "--noconfirm", "--clea
         "--hidden-import", "metadonnees", "--hidden-import", "theme", "--hidden-import", "maj",
         "--hidden-import", "relecture", "--hidden-import", "lecteur", "--hidden-import", "comptable",
         "--hidden-import", "edition_pdf", "--hidden-import", "formulaires", "--hidden-import", "lecteur_pdf",
-        "--hidden-import", "ecriture_scan", "--hidden-import", "systeme_pdf",
+        "--hidden-import", "ecriture_scan", "--hidden-import", "systeme_pdf", "--hidden-import", "ocr_fr",
+        "--add-data", f"mots_frequents.txt.gz{os.pathsep}.",
         "--hidden-import", "PIL.ImageTk", "--hidden-import", "PIL._tkinter_finder",
         "--collect-data", "certifi",
         "--exclude-module", "torch", "--exclude-module", "matplotlib", "--exclude-module", "IPython",

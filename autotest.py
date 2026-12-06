@@ -713,6 +713,23 @@ def autotest(args):
             note(f"ÉCHEC OCR : texte lu = {lu[:80]!r}")
         else:
             note("OK     OCR du scan")
+        # relecture de l'OCR en français : vocabulaire et mots courants embarqués, corrections typiques
+        try:
+            import ocr_fr
+            essais = [dict(x0=10 * i, y0=0, x1=10 * i + 8, y1=10, texte=t, conf=90, ligne=(1,))
+                      for i, t in enumerate(["du", "ter", "mars,", "prochain.", "conformément", "à", "l'article",
+                                             "Lilas.", "33000", "localion", "254.80", "euros"])]
+            ocr_fr.corriger(essais)
+            obtenu = " ".join(m["texte"] for m in essais)
+            attendu = "du 1er mars, prochain, conformément à l'article Lilas, 33000 location 254,80 euros"
+            if len(ocr_fr.vocabulaire()) < 100000 or len(ocr_fr.frequents()) < 50000 or obtenu != attendu:
+                raise AssertionError(f"vocabulaire {len(ocr_fr.vocabulaire())}, mots courants "
+                                     f"{len(ocr_fr.frequents())}, {obtenu!r}")
+            note(f"OK     relecture de l’OCR en français ({len(ocr_fr.vocabulaire())} formes connues, "
+                 "virgules, lettres confondues, 1er, décimales)")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            note(f"ÉCHEC relecture de l’OCR en français : {e}")
         resultat = pymupdf.open(produits["scan.pdf"])[0]
         relu = A.assembler(A.mots_ocr(A.rendu(resultat)))[0]
         if "DUBOIS" in relu.upper() or "LILAS" in relu.upper():

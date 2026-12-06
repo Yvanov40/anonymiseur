@@ -94,7 +94,15 @@ Finder s'ouvre **dans la fenêtre déjà ouverte** (une seule fenêtre), à la p
   de 2, 5 ou 10 cm (la page s'allonge) pour écrire au milieu. Aussi au clic droit sur une page.
 - **OCR : rendre cherchable** ajoute le texte lu sous les pages scannées (sélection, copie et recherche).
   L'OCR lit l'image d'origine du scan, agrandie en douceur jusqu'à 300 points par pouce : les fax et scans en
-  basse résolution sont bien mieux lus (« 1er » mal lu corrigé quand un mois suit).
+  basse résolution sont bien mieux lus. La lecture est ensuite **relue en français** (`ocr_fr.py`) avec le
+  vocabulaire du modèle français (700 000 formes, noms propres compris) et l'image elle-même : virgule lue comme
+  un point (pas de point avant une minuscule ou un code postal), « ; » lu « : » (la virgule du bas descend sous
+  la ligne), lettres confondues (localion → location, Pau] → Paul), accent perdu (porte → porté, s'il est sur
+  l'image), « où » sans accent sur l'image → « ou », majuscule de même forme qu'une minuscule (Sera → sera),
+  « Il » mal lu (ll, 11), nombre lu comme des lettres et relu seul en noir et blanc (SSD → 850), « 1er »,
+  décimales (254.80 euros → 254,80). Un nom propre n'est jamais remplacé par un mot courant (l'anonymisation
+  doit le reconnaître). Sur 75 scans d'essai (fax 100 dpi, JPEG très compressé, flou, 7 points, page penchée…) :
+  99,96 % des mots justes, ponctuation comprise.
 - **☑ Formulaire, comme dans Excel** : dessinez une case (ou cliquez) et choisissez **case à cocher** (= VRAI /
   FAUX), **cellule** (texte ou nombre) ou **cellule formule**. Chaque case a un nom (C1, C2…, renommable : les
   formules suivent) utilisable dans des formules à la française : `=SI(C1=0;SOMME(C2;C3);0)`, `=C2*C3`,
@@ -168,6 +176,8 @@ Les branches `claude/**` sont fabriquées et testées de la même façon, sans p
 | `edition_pdf.py` | Lecteur PDF : modification du texte (police d'origine), OCR, pages |
 | `lecteur_pdf.py` | Onglet « Lecteur PDF » (navigation, sélection, annotations, signatures, signets…) |
 | `ecriture_scan.py` | Écriture sur un scan avec les lettres mêmes de la page (police, encre, usure mesurées) |
+| `ocr_fr.py` | Relecture de l'OCR en français (ponctuation, lettres confondues, accents, nombres) |
+| `mots_frequents.txt.gz` | Mots français courants (liste du modèle français de Tesseract, tessdata, licence Apache 2.0) |
 | `systeme_pdf.py` | Lecteur PDF par défaut : une seule fenêtre, association des PDF, impression |
 | `formulaires.py` | Formules façon Excel des formulaires PDF (calcul et traduction en JavaScript PDF) |
 | `relecture.py` | Relecture de plusieurs PDF : bandes, table commune, ajouts à la main, export |

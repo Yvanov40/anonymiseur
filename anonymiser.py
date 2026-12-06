@@ -1358,21 +1358,31 @@ FORMULAIRE = re.compile(r"cerfa|N°\s?\d{4}\s?-|formulaire|impots\.gouv|finances
                         r"\bsi[rl1]e[tn]\b|\biban\b|\bRIB\b|\bBIC\b|r[ée]f[ée]rences?\s+bancaires", re.IGNORECASE)
 
 
-def _ocr(image, psm, prefixe):
+def _ocr(image, psm, prefixe, confiance=False):
     pt, langue = tesseract()
     d = pt.image_to_data(image, lang=langue, config=f"--psm {psm}", output_type=pt.Output.DICT)
     mots = []
     for i, mot in enumerate(d["text"]):
         if mot.strip():
             x, y, w, h = d["left"][i], d["top"][i], d["width"][i], d["height"][i]
-            mots.append((x, y, x + w, y + h, mot, (prefixe, d["block_num"][i], d["par_num"][i], d["line_num"][i])))
+            mots.append((x, y, x + w, y + h, mot, (prefixe, d["block_num"][i], d["par_num"][i], d["line_num"][i]))
+                        + ((float(d["conf"][i]),) if confiance else ()))
     return mots
 
 
-def mots_ocr(image):
-    """Mots lus par OCR avec leur position : [(x0, y0, x1, y1, mot, ligne)]."""
+def mots_ocr(image, source=None):
+    """Mots lus par OCR avec leur position : [(x0, y0, x1, y1, mot, ligne)]. Les erreurs typiques de l'OCR
+    (virgule lue comme un point, lettres confondues, accent perdu, nombre lu comme des lettres…) sont corrigées
+    avec le vocabulaire français et l'image (ocr_fr) ; `source` : image d'origine d'un scan agrandi pour l'OCR."""
     gris = image.convert("L")
-    mots = _ocr(gris, 3, "a")
+    lus = _ocr(gris, 3, "a", confiance=True)
+    try:
+        import ocr_fr
+        detail = [dict(x0=m[0], y0=m[1], x1=m[2], y1=m[3], texte=m[4], ligne=m[5], conf=m[6]) for m in lus]
+        ocr_fr.corriger(detail, gris, source)
+        mots = [(d["x0"], d["y0"], d["x1"], d["y1"], d["texte"], d["ligne"]) for d in detail]
+    except Exception:  # noqa: BLE001 - la lecture brute reste utilisable
+        mots = [m[:6] for m in lus]
     if FORMULAIRE.search(" ".join(m[4] for m in mots)):
         def chevauche(m, n):
             return not (m[2] <= n[0] or n[2] <= m[0] or m[3] <= n[1] or n[3] <= m[1])
