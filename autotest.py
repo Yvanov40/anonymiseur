@@ -934,13 +934,14 @@ def autotest(args):
                 esp.after(1500, lambda: app.changer_reglage("palette", "ocean"))  # thème changé, documents ouverts
                 app.racine.after(2200, lambda: (setattr(app.session, "modifie", False), app.espace.tout_fermer()))
                 # fenêtre vide : un document déposé s'ouvre dans la relecture (analyse en arrière-plan)
-                app.racine.after(2600, lambda: app.ajouter([dm / "bail.docx"]))
+                app.racine.after(2600, lambda: (app.ajouter([dm / "bail.docx"]), resultat_fenetre.update(depose=True)))
             app.racine.after(4200, ouvrir_lecteur)
             if sys.platform == "win32":
                 app.racine.after(1500, lambda: app.afficher_onglet("fenetres"))
                 app.racine.after(3000, lambda: app.afficher_onglet("anonymiser"))
             def fermer_si_pret(essais=0):
-                if (app.session is None or app.espace.occupe) and essais < 60:
+                # attend que le document ait été déposé (Mac de test lent : le modèle français arrive tard)
+                if (not resultat_fenetre.get("depose") or app.session is None or app.espace.occupe) and essais < 120:
                     return app.racine.after(500, lambda: fermer_si_pret(essais + 1))
                 resultat_fenetre["documents"] = len(app.session.analyses) if app.session else 0
                 app.racine.destroy()
