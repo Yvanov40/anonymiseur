@@ -280,7 +280,10 @@ class Espace(tk.Frame):
     def remplir_docs(self):
         th = self.th
         for w in self.liste_docs.winfo_children():
-            w.destroy()
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
         if self.vide:
             tk.Label(self.liste_docs, text="Aucun document ouvert", bg=th.carte, fg=th.discret, font=th.f(9)).pack(
                 fill="x", pady=px(10))
@@ -612,8 +615,16 @@ class Espace(tk.Frame):
         if not hasattr(self, "table"):  # appelé par le texte d'aide de la recherche, avant la construction
             return
         th = self.th
+        try:
+            if not self.table.winfo_exists():
+                return
+        except tk.TclError:
+            return
         for w in self.table.winfo_children():
-            w.destroy()
+            try:
+                w.destroy()
+            except tk.TclError:  # Windows : élément déjà détruit par un changement de thème (« can't delete Tcl command »)
+                pass
         if self.vide:
             self.resume.configure(text="Les données repérées apparaîtront ici, avec leur code\n(même code dans tous "
                                        "les documents).")
