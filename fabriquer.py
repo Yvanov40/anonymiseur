@@ -16,7 +16,7 @@ args = ["lancer.py", "--name", "Anonymiseur", "--onedir", "--noconfirm", "--clea
         "--hidden-import", "metadonnees", "--hidden-import", "theme", "--hidden-import", "maj",
         "--hidden-import", "relecture", "--hidden-import", "lecteur", "--hidden-import", "comptable",
         "--hidden-import", "edition_pdf", "--hidden-import", "formulaires", "--hidden-import", "lecteur_pdf",
-        "--hidden-import", "ecriture_scan",
+        "--hidden-import", "ecriture_scan", "--hidden-import", "systeme_pdf",
         "--hidden-import", "PIL.ImageTk", "--hidden-import", "PIL._tkinter_finder",
         "--collect-data", "certifi",
         "--exclude-module", "torch", "--exclude-module", "matplotlib", "--exclude-module", "IPython",
@@ -31,3 +31,16 @@ if sys.platform == "win32":
     args += ["--windowed", "--icon", "icone.ico",
              "--hidden-import", "win32com.client", "--hidden-import", "pythoncom"]
 PyInstaller.__main__.run(args)
+
+if sys.platform == "darwin":
+    # Lecteur PDF : le Finder propose l'Anonymiseur pour ouvrir les PDF (« Ouvrir avec », lecteur par défaut)
+    import plistlib
+    from pathlib import Path
+    info = Path("dist/Anonymiseur.app/Contents/Info.plist")
+    donnees = plistlib.loads(info.read_bytes())
+    donnees["CFBundleDocumentTypes"] = [{
+        "CFBundleTypeName": "Document PDF", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
+        "LSItemContentTypes": ["com.adobe.pdf"], "CFBundleTypeExtensions": ["pdf"]}]
+    donnees["NSHighResolutionCapable"] = True
+    info.write_bytes(plistlib.dumps(donnees))
+    print("Info.plist : PDF déclarés")

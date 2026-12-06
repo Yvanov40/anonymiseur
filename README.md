@@ -57,7 +57,33 @@ l'emplacement des bandes et la page de légende est retirée.
 ## Lecteur PDF (onglet)
 
 Onglet **Lecteur PDF** : ouvrir (ou glisser) **plusieurs PDF** ; à gauche, chaque PDF est un dossier
-repliable avec ses pages (case **Tout replier**, ✕ pour fermer). Zoom, recherche, imprimer, enregistrer.
+repliable avec ses pages (case **Tout replier**, ✕ pour fermer), ou ses **signets** (sommaire : ajouter,
+renommer, supprimer, clic pour y aller). Recherche, imprimer, enregistrer, ☰ **Menu** (Fichier, Édition,
+Document, Affichage, Aller à).
+
+**Lecteur PDF par défaut** : à l'installation, case « Proposer l'Anonymiseur pour ouvrir les PDF » (cochée) ; ensuite
+☰ Menu > ★ *Faire de l'Anonymiseur mon lecteur PDF par défaut* (Windows : choisir « Anonymiseur » puis
+« Toujours » dans la fenêtre de Windows ; Mac : fait directement). Un PDF ouvert depuis l'Explorateur ou le
+Finder s'ouvre **dans la fenêtre déjà ouverte** (une seule fenêtre), à la page où on l'avait laissé ;
+« Imprimer » du clic droit de Windows passe par la boîte d'impression habituelle.
+
+- **Lire** : page n / N et boutons ⏮ ◀ ▶ ⏭, Page préc./suiv., Début/Fin, ← →, zoom (+ −, Ctrl + molette),
+  **Affichage** : ajuster à la largeur, page entière, taille réelle, **deux pages côte à côte**, **mode nuit**
+  (fond noir, couleurs gardées), **présentation plein écran** (F5). Liens cliquables (Retour arrière pour
+  revenir), fichiers **récents** (▾ à côté d'Ouvrir), PDF **protégés par mot de passe** (demandé à l'ouverture,
+  gardé à l'enregistrement).
+- **Sélectionner et copier** : glisser sur le texte (double-clic : un mot, triple-clic : la ligne, Maj+clic :
+  étendre, Ctrl+A : toute la page), Ctrl+C ; clic droit sur la sélection : copier, surligner, souligner,
+  barrer, chercher.
+- **Annoter** (palette d'outils à gauche des pages, pastille de couleur et d'épaisseur en bas) : 🖍 surligner,
+  souligner, barrer, 💬 note, T texte, ✏ dessin à main levée, cadre, cercle, flèche, ▣ **tampons** (Approuvé,
+  Payé, Reçu le *date*…), ✍ **signature** (dessinée une fois à la souris, au pavé ou au stylet, gardée pour les
+  documents suivants) ou image (logo, paraphe scanné). Avec l'outil Lire, **glisser** un commentaire, un tampon
+  ou une signature le déplace ; un clic propose de le modifier, l'agrandir, le réduire ou le supprimer.
+- **Annuler / Rétablir** (Ctrl+Z / Ctrl+Y) toutes les modifications, même la modification de texte.
+- **Document** : propriétés (titre, auteur…), **copie plus légère** (images recompressées), **copie protégée par
+  mot de passe** (AES 256, impression et copie autorisées ou non), export des pages en images PNG / JPEG.
+- **Formulaires PDF** ordinaires : cases, boutons radio, listes de choix et zones de texte se remplissent d'un clic.
 
 - **Organiser** : glisser une vignette pour déplacer la page (vers un autre PDF : la page y est copiée) ;
   clic droit sur une vignette : pivoter ↺ ↻, monter / descendre, page blanche, supprimer, insérer un PDF après.
@@ -67,6 +93,8 @@ repliable avec ses pages (case **Tout replier**, ✕ pour fermer). Zoom, recherc
 - **✂ Fractionner** : cliquer à la hauteur voulue pour **couper la page en deux** pages, ou **ouvrir un espace**
   de 2, 5 ou 10 cm (la page s'allonge) pour écrire au milieu. Aussi au clic droit sur une page.
 - **OCR : rendre cherchable** ajoute le texte lu sous les pages scannées (sélection, copie et recherche).
+  L'OCR lit l'image d'origine du scan, agrandie en douceur jusqu'à 300 points par pouce : les fax et scans en
+  basse résolution sont bien mieux lus (« 1er » mal lu corrigé quand un mois suit).
 - **☑ Formulaire, comme dans Excel** : dessinez une case (ou cliquez) et choisissez **case à cocher** (= VRAI /
   FAUX), **cellule** (texte ou nombre) ou **cellule formule**. Chaque case a un nom (C1, C2…, renommable : les
   formules suivent) utilisable dans des formules à la française : `=SI(C1=0;SOMME(C2;C3);0)`, `=C2*C3`,
@@ -138,7 +166,9 @@ Les branches `claude/**` sont fabriquées et testées de la même façon, sans p
 | `maj.py` | Mises à jour intégrées (vérification, téléchargement vérifié, installation) |
 | `comptable.py` | Vocabulaire du plan comptable général (bilans, liasses) : jamais pris pour des noms |
 | `edition_pdf.py` | Lecteur PDF : modification du texte (police d'origine), OCR, pages |
-| `lecteur_pdf.py` | Onglet « Lecteur PDF » |
+| `lecteur_pdf.py` | Onglet « Lecteur PDF » (navigation, sélection, annotations, signatures, signets…) |
+| `ecriture_scan.py` | Écriture sur un scan avec les lettres mêmes de la page (police, encre, usure mesurées) |
+| `systeme_pdf.py` | Lecteur PDF par défaut : une seule fenêtre, association des PDF, impression |
 | `formulaires.py` | Formules façon Excel des formulaires PDF (calcul et traduction en JavaScript PDF) |
 | `relecture.py` | Relecture de plusieurs PDF : bandes, table commune, ajouts à la main, export |
 | `lecteur.py` | Fenêtre de relecture (pages, bandes en direct, table de correspondance) |

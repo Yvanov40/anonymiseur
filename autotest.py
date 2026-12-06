@@ -528,6 +528,172 @@ def autotest(args):
             else:
                 note(f"OK     reconnaissance des polices d’un scan ({reconnues}/{essais})")
 
+        # --- lecteur PDF par défaut : annuler, sélection, annotations, signature, signets, liens, copies, formulaires
+        try:
+            import time
+            echecs = []
+            lc = pymupdf.open()
+            for k in range(3):
+                pl = lc.new_page()
+                pl.insert_text((72, 90), f"Chapitre {k + 1}", fontsize=16)
+                pl.insert_text((72, 130), "Le loyer mensuel est de 850 euros.", fontsize=11)
+                pl.insert_text((72, 150), "Le dépôt de garantie reste inchangé.", fontsize=11)
+            lc[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 120, 200, 135), "page": 2,
+                               "to": pymupdf.Point(72, 80)})
+            lc.save(dp / "complet.pdf")
+            el = E.DocumentPDF(dp / "complet.pdf")
+            mots = el.mots(0)
+            debut = next(i for i, m in enumerate(mots) if m[4] == "Le")
+            texte_sel = el.texte_mots([(0, debut, debut + 5)])
+            if texte_sel != "Le loyer mensuel est de 850":
+                echecs.append(f"sélection {texte_sel!r}")
+            el.marquer_selection([(0, debut, debut + 5)], "surligner")
+            el.marquer_texte(0, el.rects_lignes(mots[debut + 6:debut + 12]), "barrer")
+            el.ajouter_dessin(0, [[(100, 300), (130, 320), (160, 300)]])
+            fleche = el.ajouter_forme(0, "fleche", (100, 400), (200, 380))
+            fleche = el.deplacer_annotation(0, fleche, 20, 10)
+            tampon_x = el.ajouter_tampon(1, 300, 60, "APPROUVÉ")
+            el.deplacer_annotation(1, tampon_x, -50, 20)
+            png = io.BytesIO(); Image.new("RGBA", (300, 100), (20, 40, 110, 255)).save(png, "PNG")
+            img_x = el.ajouter_image(1, (300, 500, 450, 550), png.getvalue(), "Signature")
+            el.redimensionner_annotation(1, img_x, 1.2)
+            genres = sorted(g for _r, g, _c, _x in el.annotations(0) + el.annotations(1))
+            if genres != ["FreeText", "Highlight", "Ink", "Line", "Stamp", "StrikeOut"]:
+                echecs.append(f"annotations {genres}")
+            r_tampon = next(r for r, g, _c, _x in el.annotations(1) if g == "FreeText")
+            if not (240 <= r_tampon.x0 <= 260 and 75 <= r_tampon.y0 <= 85):
+                echecs.append(f"tampon déplacé en {r_tampon}")
+            el.ajouter_signet("Début", 0); el.ajouter_signet("Fin", 2); el.renommer_signet(1, "Conclusion")
+            liens = el.liens(0)
+            if el.sommaire() != [[1, "Début", 1], [1, "Conclusion", 3]] or not liens or liens[0]["page"] != 2:
+                echecs.append(f"signets {el.sommaire()} liens {liens}")
+            # annuler / rétablir : 3 pas en arrière (renommage, 2 signets) puis 1 en avant
+            el.annuler(); el.annuler(); el.annuler()
+            apres_annuler = el.sommaire()
+            el.retablir()
+            if apres_annuler != [] or el.sommaire() != [[1, "Début", 1]] or len(el.annotations(1)) != 2:
+                echecs.append(f"annuler {apres_annuler} / rétablir {el.sommaire()}")
+            el.changer_proprietes(titre="Bail d’essai", auteur="Agence fictive")
+            if el.proprietes()["titre"] != "Bail d’essai":
+                echecs.append("propriétés")
+            avant_r, apres_r = el.copie_reduite(dp / "complet_reduit.pdf")
+            el.copie_protegee(dp / "complet_protege.pdf", "Essai-123")
+            images_pages = el.exporter_images(dp / "images", [0], dpi=60)
+            el.enregistrer(dp / "complet_modifie.pdf")
+            el.fermer()
+            try:
+                E.DocumentPDF(dp / "complet_protege.pdf")
+                echecs.append("PDF protégé ouvert sans mot de passe")
+            except E.MotDePasseRequis:
+                pass
+            ep = E.DocumentPDF(dp / "complet_protege.pdf", "Essai-123")
+            ep.ajouter_note(0, 50, 50, "Vu")
+            ep.enregistrer(dp / "complet_protege2.pdf")
+            ep.fermer()
+            rp = pymupdf.open(dp / "complet_protege2.pdf")
+            if not rp.needs_pass or not rp.authenticate("Essai-123"):
+                echecs.append("le mot de passe n’est pas gardé à l’enregistrement")
+            rp.close()
+            if not (images_pages and images_pages[0].exists() and apres_r > 0
+                    and len(pymupdf.open(dp / "complet_modifie.pdf")) == 3):
+                echecs.append(f"copies / images {avant_r} {apres_r} {images_pages}")
+            # formulaire PDF ordinaire : groupe de boutons radio et liste de choix
+            objets = ["<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 9 0 R] >> >>",
+                      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [7 0 R 8 0 R 9 0 R] >>",
+                      "<< /Length 18 >>\nstream\n0 0 1 rg 3 3 8 8 re f\nendstream",
+                      "<< /Length 0 >>\nstream\n\nendstream",
+                      "<< /FT /Btn /Ff 49152 /T (Accord) /V /Non /Kids [7 0 R 8 0 R] >>",
+                      "<< /Type /Annot /Subtype /Widget /Rect [72 700 86 714] /Parent 6 0 R /AS /Off /F 4 "
+                      "/AP << /N << /Oui 4 0 R /Off 5 0 R >> >> /P 3 0 R >>",
+                      "<< /Type /Annot /Subtype /Widget /Rect [132 700 146 714] /Parent 6 0 R /AS /Non /F 4 "
+                      "/AP << /N << /Non 4 0 R /Off 5 0 R >> >> /P 3 0 R >>",
+                      "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (Pays) /V (France) "
+                      "/Opt [(France) (Belgique) (Suisse)] /Rect [72 650 250 670] /F 4 /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"]
+            brut = b"%PDF-1.7\n"
+            decalages = []
+            for k, o in enumerate(objets, 1):
+                decalages.append(len(brut))
+                brut += f"{k} 0 obj\n{o}\nendobj\n".encode()
+            depart = len(brut)
+            brut += (f"xref\n0 {len(objets) + 1}\n0000000000 65535 f \n".encode()
+                     + b"".join(f"{d:010d} 00000 n \n".encode() for d in decalages)
+                     + f"trailer\n<< /Size {len(objets) + 1} /Root 1 0 R >>\nstartxref\n{depart}\n%%EOF\n".encode())
+            (dp / "radio.pdf").write_bytes(brut)
+            er = E.DocumentPDF(dp / "radio.pdf")
+            champs_r = er.champs()
+            oui = next(c for c in champs_r if c["genre"] == "radio" and not c["valeur"])
+            er.changer_valeur("Accord", True, xref=oui["xref"])
+            er.changer_valeur("Pays", "Suisse")
+            etats = sorted((c["genre"], str(c["valeur"])) for c in er.champs())
+            er.fermer()
+            if etats != [("liste", "Suisse"), ("radio", "False"), ("radio", "True")] or \
+                    next(c for c in champs_r if c["genre"] == "liste")["choix"] != ["France", "Belgique", "Suisse"]:
+                echecs.append(f"formulaire radio / liste {etats}")
+            # OCR d'un fax en basse résolution (image d'origine agrandie en douceur)
+            if police_test is not None:
+                fax = Image.new("L", (850, 300), 255)
+                ImageDraw.Draw(fax).text((60, 80), "Loyer du 1er mars : 850 euros", fill=0,
+                                         font=ImageFont.truetype(str(police_test), 24))
+                fax = fax.point(lambda v: 0 if v < 140 else 255)
+                tampon = io.BytesIO(); fax.save(tampon, "PNG")
+                fd = pymupdf.open(); fp_ = fd.new_page(width=612, height=216)
+                fp_.insert_image(fp_.rect, stream=tampon.getvalue()); fd.save(dp / "fax.pdf")
+                ef_ = E.DocumentPDF(dp / "fax.pdf")
+                lu_fax = " ".join(l.texte for l in ef_.lignes(0))
+                ef_.fermer()
+                if "850" not in lu_fax or "mars" not in lu_fax:
+                    echecs.append(f"OCR fax 100 ppp : {lu_fax!r}")
+            # une seule fenêtre : un second lancement confie le PDF à la fenêtre ouverte
+            import systeme_pdf
+            recus = []
+            instance = systeme_pdf.Instance(lambda f, a: recus.append((f, a)))
+            instance.demarrer()
+            envoye = systeme_pdf.envoyer_a_instance([str(dp / "complet.pdf")], "imprimer")
+            for _ in range(50):
+                if recus:
+                    break
+                time.sleep(0.05)
+            instance.arreter()
+            fichiers_cl, imprimer_cl = systeme_pdf.fichiers_arguments(["--imprimer", str(dp / "complet.pdf")])
+            if not (envoye and recus and recus[0][1] == "imprimer" and Path(recus[0][0][0]).name == "complet.pdf"
+                    and imprimer_cl and len(fichiers_cl) == 1 and not systeme_pdf.envoyer_a_instance(["x.pdf"])):
+                echecs.append(f"instance unique : envoyé={envoye} reçu={recus}")
+            if sys.platform == "win32":
+                if not systeme_pdf.inscrire_windows() or not systeme_pdf.inscription_windows_ok():
+                    echecs.append("inscription comme lecteur PDF de Windows")
+            if echecs:
+                ok = False
+                note("ÉCHEC lecteur PDF (fonctions) : " + " ; ".join(echecs))
+            else:
+                note("OK     lecteur PDF : sélection, surligner/barrer, dessin, flèche, tampon et signature déplacés, "
+                     "signets, liens, annuler/rétablir, propriétés, copie réduite, copie protégée (mot de passe gardé), "
+                     "images, boutons radio et listes, OCR d’un fax, une seule fenêtre"
+                     + (", inscription Windows" if sys.platform == "win32" else ""))
+        except Exception:  # noqa: BLE001
+            ok = False
+            note("ÉCHEC lecteur PDF (fonctions) :\n" + traceback.format_exc())
+        # impression Windows vers « Microsoft Print to PDF » (sans boîte de dialogue), limitée dans le temps
+        if sys.platform == "win32":
+            import threading as _fils
+            import systeme_pdf
+            essai = {}
+
+            def imprimer_essai():
+                try:
+                    doc_i = pymupdf.open(dp / "complet.pdf")
+                    essai["r"] = systeme_pdf.essai_impression_windows(doc_i, dp / "impression.pdf")
+                except Exception as e:  # noqa: BLE001
+                    essai["r"] = e
+            fil = _fils.Thread(target=imprimer_essai, daemon=True)
+            fil.start()
+            fil.join(90)
+            r = essai.get("r", "délai dépassé")
+            if r is True:
+                note("OK     impression Windows (Microsoft Print to PDF)")
+            else:
+                note(f"ATTENTION impression Windows non vérifiée ici : {r}")
+
         # --- numéros de contrat
         rates = [t for t, secret in CONTRATS if secret in anon.anonymiser(t)[0]]
         trop = [t for t in CONTRATS_GARDES if anon.anonymiser(t)[0] != t]
@@ -613,6 +779,108 @@ def autotest(args):
             app.racine.after(900, lambda: app.changer_reglage("mode", "sombre"))
             app.racine.after(1200, lambda: app.changer_reglage("palette", "indigo"))
             app.racine.after(2300, lambda: app.changer_reglage("taille", "grande"))
+            def essai_interface_lecteur(lp):
+                """Le lecteur comme lecteur par défaut : sélection à la souris et copie, outils, signature dessinée,
+                tampon glissé, annuler / rétablir au clavier, vues, présentation, signets, liens, fenêtres.
+                (update_idletasks seulement : un update() lancerait les changements de thème programmés, qui
+                reconstruisent la fenêtre en plein essai.)"""
+                complet = dossier / "lecteur_pdf" / "complet.pdf"
+                if not complet.exists():
+                    return
+
+                class Ev:
+                    def __init__(self, x, y, state=0, keysym=""):
+                        self.x = self.x_root = x
+                        self.y = self.y_root = y
+                        self.state, self.keysym, self.num, self.delta = state, keysym, 0, 0
+                commande = 0x8 if sys.platform == "darwin" else 0x4
+                lp.ouvrir(complet)
+                doc = lp.pdf
+                lp.update_idletasks()
+
+                def ecran(n, x, y):
+                    y0, _, x0, e = lp.positions[n]
+                    return x0 + x * e - lp.toile.canvasx(0), y0 + y * e - lp.toile.canvasy(0)
+
+                def glisser(a, b, etapes=1):
+                    lp.clic(Ev(*a))
+                    for k in range(1, etapes + 1):
+                        lp.glisser_page(Ev(a[0] + (b[0] - a[0]) * k / etapes, a[1] + (b[1] - a[1]) * k / etapes))
+                    lp.relacher_page(Ev(*b))
+                lp.choisir_outil("lire")
+                lp.aller_page(0)
+                lp.update_idletasks()
+                glisser(ecran(0, 74, 126), ecran(0, 290, 147), 3)
+                texte = lp.texte_selection()
+                lp.copier()
+                if not texte.startswith("Le loyer mensuel") or lp.clipboard_get() != texte:
+                    raise AssertionError(f"sélection à la souris : {texte!r}")
+                lp.marquer_selection("souligner")
+                lp.choisir_outil("dessin")
+                glisser(ecran(0, 300, 300), ecran(0, 380, 330), 10)
+                lp.choisir_outil("cadre")
+                glisser(ecran(0, 80, 400), ecran(0, 200, 460))
+                lp.poser_tampon(0, 380, 60, "PAYÉ")
+                lp.nouvelle_signature(1, 300, 600)
+                _f, _c, traits, valider = lp._fenetre_signature
+                traits.append([(30, 120), (70, 70), (110, 130), (150, 80), (200, 120)])
+                valider()
+                genres = sorted(g for _r, g, _c, _x in doc.annotations(0) + doc.annotations(1))
+                if genres != ["FreeText", "Ink", "Square", "Stamp", "Underline"] or not lp.signatures():
+                    raise AssertionError(f"outils du lecteur : {genres}, signatures {lp.signatures()}")
+                lp.choisir_outil("lire")
+                r = next(r for r, g, _c, _x in doc.annotations(0) if g == "FreeText")
+                a = ecran(0, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+                glisser(a, (a[0] - 40, a[1] + 40), 2)
+                r2 = next(r for r, g, _c, _x in doc.annotations(0) if g == "FreeText")
+                if not (r2.x0 < r.x0 - 5 and r2.y0 > r.y0 + 5):
+                    raise AssertionError(f"tampon non déplacé : {r} -> {r2}")
+                total = len(doc.annotations(0)) + len(doc.annotations(1))
+                lp.raccourci(Ev(0, 0, commande, "z"))
+                lp.raccourci(Ev(0, 0, commande, "z"))
+                annule = len(doc.annotations(0)) + len(doc.annotations(1))
+                lp.raccourci(Ev(0, 0, commande, "y"))
+                if (annule, len(doc.annotations(0)) + len(doc.annotations(1))) != (total - 1, total):
+                    raise AssertionError(f"annuler / rétablir : {total} -> {annule} -> {len(doc.annotations(1))}")
+                for touche, attendue in (("End", 2), ("Home", 0), ("Next", 1)):
+                    lp.raccourci(Ev(0, 0, 0, touche))
+                    if lp.page_courante() != attendue:
+                        raise AssertionError(f"touche {touche} : page {lp.page_courante() + 1}")
+                lp.aller_page(0)
+                lp.update_idletasks()
+                lp.clic(Ev(*ecran(0, 150, 128)))  # lien vers la page 3 (suivi au relâchement)
+                lp.relacher_page(Ev(*ecran(0, 150, 128)))
+                if lp.page_courante() != 2:
+                    raise AssertionError(f"lien suivi : page {lp.page_courante() + 1}")
+                lp.revenir()
+                lp.double.set(True); lp.nuit.set(True); lp.changer_vue()
+                lp.ajuster("page"); lp.zoomer(1.3); lp.ajuster("reel")
+                lp.double.set(False); lp.nuit.set(False); lp.changer_vue(); lp.ajuster("largeur")
+                presentation = lp.presentation()
+                presentation.update_idletasks()
+                presentation.event_generate("<Right>")
+                presentation.destroy()
+                doc.ajouter_signet("Chapitre 2", 1)
+                lp.choisir_panneau("signets")
+                lp.liste_signets.selection_set(0)
+                lp.aller_signet()
+                lp.choisir_panneau("pages")
+                lp.raccourci(Ev(0, 0, commande, "a"))
+                if lp.nombre_mots() < 10:
+                    raise AssertionError("Ctrl+A : texte de la page non sélectionné")
+                lp.echap()
+                menu = lp._menu()
+                lp._remplir_recents(menu)
+                lp._remplir_affichage(menu)
+                menu.destroy()
+                lp.fenetre_proprietes()
+                lp.fenetre_impression()
+                for fenetre in lp.winfo_children():
+                    if isinstance(fenetre, __import__("tkinter").Toplevel):
+                        fenetre.destroy()
+                if str(complet.resolve()) not in app.reglages.get("pdf_recents", []):
+                    raise AssertionError("fichiers récents non retenus")
+
             def essai_lecteur_pdf():
                 import lecteur_pdf
                 if not (dossier / "lecteur_pdf" / "numerique.pdf").exists():
@@ -639,6 +907,8 @@ def autotest(args):
                     lp.activer(lp.documents[0])
                     if not (len(lp.documents) == 2 and len(lp.documents[1]) == 3):
                         raise AssertionError(f"arborescence : {[len(d) for d in lp.documents]} pages")
+                    essai_interface_lecteur(lp)
+                    resultat_fenetre["lecteur"] = True
                 finally:
                     for d in list(lp.documents):
                         d.modifie = False
@@ -702,6 +972,14 @@ def autotest(args):
             else:
                 note("OK     fenêtre unique : document déposé ouvert dans la relecture, thème changé avec documents "
                      "ouverts, Tout fermer")
+            if (dossier / "lecteur_pdf" / "complet.pdf").exists() and (dossier / "lecteur_pdf" / "numerique.pdf").exists():
+                if resultat_fenetre.get("lecteur"):
+                    note("OK     lecteur PDF à l’écran : sélection à la souris et copie, souligner, dessin, cadre, tampon "
+                         "glissé, signature dessinée, Ctrl+Z / Ctrl+Y, touches de navigation, lien, double page, mode "
+                         "nuit, zoom, présentation, signets, propriétés, impression, récents")
+                elif not erreurs_tk:
+                    ok = False
+                    note("ÉCHEC lecteur PDF à l’écran : essai non terminé")
             note(f"OK     interface moderne : thèmes clair/sombre, couleurs, panneau Personnaliser, bannière de "
                  f"mise à jour (glisser-déposer : {'oui' if interface.GLISSER_OK else 'NON'})")
             if sys.platform != "win32":

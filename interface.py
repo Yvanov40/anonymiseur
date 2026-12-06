@@ -65,7 +65,7 @@ def barre_titre(racine, sombre):
 
 
 class Application:
-    def __init__(self):
+    def __init__(self, fichiers=None, imprimer=False):
         self.racine = TkinterDnD.Tk() if GLISSER_OK else tk.Tk()
         from version import NUMERO
         self.numero = NUMERO
@@ -117,9 +117,33 @@ class Application:
             self.racine.bind_all(sequence, self.raccourci_coller)
         for sequence in ("<Control-c>", "<Control-C>") + (("<Command-c>", "<Command-C>") if MAC else ()):
             self.racine.bind_all(sequence, self.raccourci_copier)
+        # Lecteur PDF : navigation, zoom, annuler, enregistrer… (sans effet dans les autres fonctions)
+        touches = ["<Prior>", "<Next>", "<Home>", "<End>", "<Up>", "<Down>", "<Left>", "<Right>", "<F3>",
+                   "<Shift-F3>", "<F5>", "<Escape>", "<BackSpace>"]
+        for modificateur in ("Control",) + (("Command",) if MAC else ()):
+            touches += [f"<{modificateur}-{t}>" for t in ("o", "O", "s", "S", "p", "P", "w", "W", "f", "F", "z", "Z",
+                                                          "y", "Y", "a", "A", "plus", "equal", "minus", "0",
+                                                          "KP_Add", "KP_Subtract")]
+        for sequence in touches:
+            self.racine.bind_all(sequence, self.raccourci_pdf, add="+")
 
         self.racine.report_callback_exception = self.erreur_tk
+        # lecteur PDF par défaut : on rouvre la fonction utilisée en dernier, ou le lecteur si un PDF est ouvert
         self.construire()
+        if fichiers or self.reglages.get("onglet") == "pdf":
+            self.afficher_onglet("pdf")
+        # un seul Anonymiseur : les PDF ouverts depuis l'Explorateur / le Finder arrivent dans cette fenêtre
+        import systeme_pdf
+        self.instance = systeme_pdf.Instance(lambda f, a: self.file.put(("fichiers_systeme", (f, a))))
+        self.instance.demarrer()
+        if MAC:  # Finder : double-clic sur un PDF, glisser sur l'icône du Dock, « Imprimer »
+            self.racine.createcommand("::tk::mac::OpenDocument", lambda *f: self.ouvrir_fichiers(f))
+            self.racine.createcommand("::tk::mac::PrintDocument", lambda *f: self.ouvrir_fichiers(f, "imprimer"))
+        if sys.platform == "win32" and getattr(sys, "frozen", False) and not os.environ.get("ANONYMISEUR_REGLAGES"):
+            threading.Thread(target=lambda: systeme_pdf.inscription_windows_ok() or systeme_pdf.inscrire_windows(),
+                             daemon=True).start()
+        if fichiers:
+            self.racine.after(150, lambda: self.ouvrir_fichiers(fichiers, "imprimer" if imprimer else "ouvrir"))
         if not GLISSER_OK:
             self.ecrire("Glisser-déposer indisponible : utilisez « Ajouter des documents ».", "alerte")
         threading.Thread(target=self.moteur, daemon=True).start()
@@ -399,6 +423,15 @@ class Application:
                              encoding="utf-8")
         except Exception:
             pass
+        try:
+            if self.lecteur_pdf is not None:
+                self.lecteur_pdf.memoriser(enregistrer=False)  # PDF rouvert à la même page
+            self.reglages["onglet"] = "pdf" if self.onglet_actif == "pdf" else "anonymiser"
+            theme.enregistrer(self.reglages)
+        except Exception:
+            pass
+        if getattr(self, "instance", None) is not None:
+            self.instance.arreter()
         self.racine.destroy()
 
     def raccourci_coller(self, evenement=None):
@@ -408,8 +441,21 @@ class Application:
         self.coller()
         return "break"
 
+    def raccourci_pdf(self, evenement=None):
+        if self.onglet_actif != "pdf" or self.lecteur_pdf is None:
+            return None
+        try:
+            return self.lecteur_pdf.raccourci(evenement)
+        except tk.TclError:
+            return None
+
     def raccourci_copier(self, evenement=None):
-        focus = self.racine.focus_get()
+        if self.onglet_actif == "pdf" and self.lecteur_pdf is not None:
+            return self.lecteur_pdf.raccourci_copier()
+        try:
+            focus = self.racine.focus_get()
+        except KeyError:
+            return None
         if isinstance(focus, (tk.Entry, ttk.Entry)) or self.onglet_actif != "anonymiser":
             return None
         if focus is self.journal and self.journal.tag_ranges("sel"):
@@ -744,6 +790,33 @@ class Application:
             self.afficher_banniere_maj()
         elif genre == "maj_installer":
             self.installer_maj(valeur)
+        elif genre == "fichiers_systeme":
+            self.ouvrir_fichiers(*valeur)
+
+    def ouvrir_fichiers(self, fichiers, action="ouvrir"):
+        """Fichiers ouverts depuis le système (double-clic, « Ouvrir avec », glisser sur l'icône) : les PDF dans le
+        lecteur, les autres documents dans l'anonymisation. La fenêtre passe au premier plan."""
+        fichiers = [str(f) for f in fichiers]
+        pdf = [f for f in fichiers if f.lower().endswith(".pdf")]
+        autres = [f for f in fichiers if not f.lower().endswith(".pdf")]
+        try:
+            if self.racine.state() == "iconic":
+                self.racine.deiconify()
+            self.racine.lift()
+            self.racine.attributes("-topmost", True)
+            self.racine.after(300, lambda: self.racine.attributes("-topmost", self.premier_plan.get()))
+            self.racine.focus_force()
+        except tk.TclError:
+            pass
+        if pdf:
+            self.afficher_onglet("pdf")
+            for f in pdf:
+                self.lecteur_pdf.ouvrir(f)
+            if action == "imprimer":
+                self.racine.after(200, self.lecteur_pdf.imprimer)
+        elif autres:
+            self.afficher_onglet("anonymiser")
+            self.ajouter(autres)
 
     # ------------------------------------------------------------ onglets
 
@@ -1021,8 +1094,10 @@ class Application:
         bas.pack(fill="x", padx=px(18), pady=px(12))
 
         def retablir():
-            maj_auto = self.reglages.get("maj_auto", True)
-            self.reglages = dict(theme.DEFAUT, maj_auto=maj_auto)
+            gardes = {k: v for k, v in self.reglages.items()
+                      if k in ("maj_auto", "derniere_verification", "dossier_export", "onglet", "pdf_recents",
+                               "pdf_positions", "pdf_vue", "signatures")}
+            self.reglages = dict(theme.DEFAUT, **gardes)
             self.appliquer_apparence()
         Bouton(bas, th, "Fermer", parent_panneau.destroy, "plein").pack(side="right")
         Bouton(bas, th, "Rétablir l’apparence d’origine", retablir, "fantome", petit=True).pack(side="left")

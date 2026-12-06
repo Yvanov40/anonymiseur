@@ -95,6 +95,11 @@ def police_standard(famille, flags=0, gras=False, italique=False):
 
 # confusions classiques de l'OCR en français (le chiffre 1 lu comme un l)
 CORRECTIONS_OCR = {"ler": "1er", "lère": "1ère", "lre": "1re", "ler.": "1er.", "ler,": "1er,"}
+# « 1er » mal lu (« ter », « Ier », « 1e1 »…) : corrigé quand le mot suivant le confirme (1er mars, 1er étage…)
+MOIS = {"janvier", "février", "fevrier", "mars", "avril", "mai", "juin", "juillet", "août", "aout", "septembre",
+        "octobre", "novembre", "décembre", "decembre", "trimestre", "semestre", "étage", "alinéa", "jour", "janv.",
+        "févr.", "sept.", "oct.", "nov.", "déc."}
+PREMIER_MAL_LU = {"ter", "Ier", "Ter", "1e1", "1el", "ler", "Ler", "lcr", "1cr", "ier"}
 
 
 class Ligne:
@@ -108,12 +113,23 @@ class Ligne:
         self.scan, self.mots = scan, mots or []
 
 
+class MotDePasseRequis(ValueError):
+    """Le PDF est protégé : il faut son mot de passe pour l'ouvrir."""
+
+
 class DocumentPDF:
-    def __init__(self, chemin):
+    def __init__(self, chemin, mot_de_passe=None):
         self.chemin = Path(chemin)
         self.doc = pymupdf.open(str(self.chemin))
+        self.mot_de_passe = None
         if self.doc.needs_pass:
-            raise ValueError("PDF protégé par un mot de passe")
+            if not mot_de_passe or not self.doc.authenticate(mot_de_passe):
+                self.doc.close()
+                raise MotDePasseRequis("PDF protégé par un mot de passe" if not mot_de_passe else
+                                       "mot de passe incorrect")
+            self.mot_de_passe = mot_de_passe
+        self._annuler, self._retablir, self._profondeur = [], [], 0  # états précédents (octets du PDF)
+        self._mots = {}
         self.modifie = False
         self.ocr = {}  # n° de page -> [Ligne] lues par OCR (pages scannées)
         self._scans, self._lignes = {}, {}  # mémoires (la souris interroge souvent la même page)
@@ -123,9 +139,53 @@ class DocumentPDF:
         """Les mémoires de la page n (ou de tout le document) ne sont plus valables."""
         if n is None:
             self._scans.clear(); self._lignes.clear(); self.ocr.clear(); self._banques.clear()  # noqa: E702
+            self._mots.clear()
         else:
             self._scans.pop(n, None); self._lignes.pop(n, None); self.ocr.pop(n, None)  # noqa: E702
-            self._banques.pop(n, None)
+            self._banques.pop(n, None); self._mots.pop(n, None)  # noqa: E702
+
+    # ---------------------------------------------------------------- annuler / rétablir
+
+    LIMITE_ANNULER = 300 * 1024 * 1024  # octets gardés au plus pour annuler
+
+    def instantane(self):
+        """Garde l'état actuel du PDF (avant une modification) pour pouvoir l'annuler."""
+        self._annuler.append((self.doc.tobytes(garbage=0), self.modifie))
+        self._retablir.clear()
+        while len(self._annuler) > 1 and (len(self._annuler) > 40 or
+                                          sum(len(e[0]) for e in self._annuler) > self.LIMITE_ANNULER):
+            self._annuler.pop(0)
+
+    def _restaurer(self, octets):
+        self.doc.close()
+        self.doc = pymupdf.open("pdf", octets)
+        if self.doc.needs_pass and self.mot_de_passe:
+            self.doc.authenticate(self.mot_de_passe)
+        self.oublier()
+
+    def peut_annuler(self):
+        return bool(self._annuler)
+
+    def peut_retablir(self):
+        return bool(self._retablir)
+
+    def annuler(self):
+        if not self._annuler:
+            return False
+        octets, modifie = self._annuler.pop()
+        self._retablir.append((self.doc.tobytes(garbage=0), self.modifie))
+        self._restaurer(octets)
+        self.modifie = modifie
+        return True
+
+    def retablir(self):
+        if not self._retablir:
+            return False
+        octets, modifie = self._retablir.pop()
+        self._annuler.append((self.doc.tobytes(garbage=0), self.modifie))
+        self._restaurer(octets)
+        self.modifie = True
+        return True
 
     def __len__(self):
         return len(self.doc)
@@ -164,25 +224,68 @@ class DocumentPDF:
         self._lignes[n] = resultat
         return resultat
 
+    def image_ocr(self, n):
+        """(image en gris, x0, y0, échelle vers la page) à lire par OCR. Page faite d'une seule image (scan) :
+        l'image d'origine, agrandie en douceur (Lanczos et léger lissage des marches d'escalier) jusqu'à 300 points
+        par pouce ; un fax ou un scan en basse résolution est ainsi bien mieux lu qu'avec un rendu de la page.
+        Sinon : rendu de la page (None si l'image ne convient pas)."""
+        from PIL import Image, ImageFilter
+        page = self.doc[n]
+        if page.rotation:
+            return None
+        infos = [i for i in page.get_image_info(xrefs=True) if i.get("xref")]
+        if not infos:
+            return None
+        info = max(infos, key=lambda i: pymupdf.Rect(i["bbox"]).get_area())
+        cadre = pymupdf.Rect(info["bbox"])
+        a, b, c, d = info["transform"][:4]
+        if (abs(b) > 1e-3 or abs(c) > 1e-3 or a <= 0 or d <= 0
+                or cadre.get_area() < 0.85 * page.rect.get_area()):
+            return None  # image pivotée, retournée ou trop petite : rendu de la page
+        pix = pymupdf.Pixmap(self.doc, info["xref"])
+        if pix.n - pix.alpha >= 4:
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        if pix.alpha:
+            pix = pymupdf.Pixmap(pix, 0)
+        image = Image.frombytes("RGB" if pix.n >= 3 else "L", (pix.width, pix.height), pix.samples).convert("L")
+        dpi = image.width / cadre.width * 72
+        if dpi < 280 or dpi > 420:
+            k = 300 / dpi
+            image = image.resize((max(1, round(image.width * k)), max(1, round(image.height * k))), Image.LANCZOS)
+            if k > 1.2:
+                image = image.filter(ImageFilter.GaussianBlur(0.5 * k))
+        return image, cadre.x0, cadre.y0, cadre.width / image.width
+
     def lignes_ocr(self, n):
         if n not in self.ocr:
             import anonymiser as A
             page = self.doc[n]
-            image = A.rendu(page)
-            mots_lus = A.mots_ocr(image)
-            # petits caractères (moins de ~9 pt) : relus à plus haute résolution, l'OCR s'y trompe moins
-            hauteurs = sorted(m[3] - m[1] for m in mots_lus if len(m[4]) > 2)
-            if hauteurs and hauteurs[len(hauteurs) // 2] < 26:
-                image = A.rendu(page, 450)
+            try:
+                lecture = self.image_ocr(n)
+            except Exception:  # noqa: BLE001
+                lecture = None
+            if lecture is not None:
+                image, dx, dy, k = lecture
                 mots_lus = A.mots_ocr(image)
-            k = page.rect.width / image.width
+            else:
+                image, dx, dy = A.rendu(page), 0, 0
+                mots_lus = A.mots_ocr(image)
+                # petits caractères (moins de ~9 pt) : relus à plus haute résolution, l'OCR s'y trompe moins
+                hauteurs = sorted(m[3] - m[1] for m in mots_lus if len(m[4]) > 2)
+                if hauteurs and hauteurs[len(hauteurs) // 2] < 26:
+                    image = A.rendu(page, 450)
+                    mots_lus = A.mots_ocr(image)
+                k = page.rect.width / image.width
             par_ligne = {}
             for x0, y0, x1, y1, mot, ligne in mots_lus:
                 mot = CORRECTIONS_OCR.get(mot, mot)
-                par_ligne.setdefault(ligne, []).append((x0 * k, y0 * k, x1 * k, y1 * k, mot))
+                par_ligne.setdefault(ligne, []).append((dx + x0 * k, dy + y0 * k, dx + x1 * k, dy + y1 * k, mot))
             lignes = []
             for mots in par_ligne.values():
                 mots.sort(key=lambda m: m[0])
+                for i in range(len(mots) - 1):
+                    if mots[i][4] in PREMIER_MAL_LU and mots[i + 1][4].lower().rstrip(",.;") in MOIS:
+                        mots[i] = mots[i][:4] + ("1er",)
                 rect = pymupdf.Rect(min(m[0] for m in mots), min(m[1] for m in mots),
                                     max(m[2] for m in mots), max(m[3] for m in mots))
                 lignes.append(Ligne(n, rect, " ".join(m[4] for m in mots), scan=True, mots=mots,
@@ -463,10 +566,20 @@ class DocumentPDF:
                 formule = (w.field_label or "").strip()
                 genre = "formule" if formule.startswith("=") else "cellule"
                 valeur = w.field_value or ""
+            elif w.field_type == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON:
+                genre, valeur = "radio", w.field_value not in (False, "Off", "", None)
+            elif w.field_type in (pymupdf.PDF_WIDGET_TYPE_COMBOBOX, pymupdf.PDF_WIDGET_TYPE_LISTBOX):
+                genre, valeur = "liste", w.field_value or ""
             else:
                 continue
+            choix = []
+            if genre == "liste":
+                for c in w.choice_values or []:
+                    choix.append(c[1] if isinstance(c, (list, tuple)) else c)
             liste.append({"nom": w.field_name, "page": page, "rect": pymupdf.Rect(w.rect), "genre": genre,
-                          "valeur": valeur, "formule": (w.field_label or "") if genre == "formule" else ""})
+                          "valeur": valeur, "formule": (w.field_label or "") if genre == "formule" else "",
+                          "choix": choix, "xref": w.xref,
+                          "lecture_seule": bool(w.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY)})
         return liste
 
     def nom_libre(self):
@@ -512,17 +625,23 @@ class DocumentPDF:
         genre, valeur = self.doc.xref_get_key(w.xref, "Parent")
         return int(valeur.split()[0]) if genre == "xref" else w.xref
 
-    def _widget(self, nom):
+    def _widget(self, nom, xref=None):
         for page in self.doc:
             for w in page.widgets() or []:
-                if w.field_name.upper() == nom.upper():
+                if w.field_name.upper() == nom.upper() and (xref is None or w.xref == xref):
                     return page, w
         raise KeyError(nom)
 
-    def changer_valeur(self, nom, valeur):
-        """Valeur tapée dans une cellule, ou case cochée (True / False) ; les formules sont recalculées."""
-        _page, w = self._widget(nom)
-        w.field_value = bool(valeur) if w.field_type == pymupdf.PDF_WIDGET_TYPE_CHECKBOX else str(valeur)
+    def changer_valeur(self, nom, valeur, xref=None):
+        """Valeur tapée dans une cellule, case cochée (True / False), bouton radio choisi (xref du bouton) ou
+        choix d'une liste ; les formules sont recalculées."""
+        _page, w = self._widget(nom, xref)
+        if w.field_type == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON:
+            w.field_value = w.on_state() if valeur else "Off"
+        elif w.field_type == pymupdf.PDF_WIDGET_TYPE_CHECKBOX:
+            w.field_value = bool(valeur)
+        else:
+            w.field_value = str(valeur)
         w.update()
         self.modifie = True
         return self.recalculer()
@@ -647,6 +766,282 @@ class DocumentPDF:
                 self.modifie = True
                 return
 
+    # ---------------------------------------------------------------- texte sélectionnable
+
+    def mots(self, n):
+        """Mots de la page dans l'ordre de lecture : [(x0, y0, x1, y1, mot, (bloc, ligne))]. Page scannée : mots
+        lus par OCR (s'ils l'ont été)."""
+        if n not in self._mots:
+            mots = [(m[0], m[1], m[2], m[3], m[4], (m[5], m[6]))
+                    for m in self.doc[n].get_text("words", sort=True)]
+            if not mots and n in self.ocr:
+                mots = [(m[0], m[1], m[2], m[3], m[4], (k, 0)) for k, l in enumerate(self.ocr[n]) for m in l.mots]
+            self._mots[n] = mots
+        return self._mots[n]
+
+    def texte_mots(self, morceaux):
+        """Texte d'une sélection : morceaux = [(n° de page, premier mot, dernier mot)]."""
+        lignes = []
+        for n, i, j in morceaux:
+            mots = self.mots(n)[i:j + 1]
+            courante, precedente = [], None
+            for m in mots:
+                if precedente is not None and m[5] != precedente:
+                    lignes.append(" ".join(courante))
+                    courante = []
+                courante.append(m[4])
+                precedente = m[5]
+            if courante:
+                lignes.append(" ".join(courante))
+        return "\n".join(lignes)
+
+    @staticmethod
+    def rects_lignes(mots):
+        """Rectangles d'une suite de mots, fusionnés ligne par ligne (pour surligner, souligner, barrer)."""
+        rects, precedente = [], None
+        for m in mots:
+            r = pymupdf.Rect(m[:4])
+            if precedente == m[5] and rects:
+                rects[-1] |= r
+            else:
+                rects.append(r)
+            precedente = m[5]
+        return rects
+
+    def marquer_texte(self, n, rects, genre="surligner", couleur=None):
+        """Surligne, souligne ou barre du texte (rectangles des lignes de mots)."""
+        page = self.doc[n]
+        quads = [pymupdf.Rect(r).quad for r in rects]
+        if genre == "souligner":
+            a = page.add_underline_annot(quads)
+        elif genre == "barrer":
+            a = page.add_strikeout_annot(quads)
+        else:
+            a = page.add_highlight_annot(quads)
+        a.set_colors(stroke=couleur or {"surligner": (1, 0.92, 0.2), "souligner": (0.1, 0.35, 0.9),
+                                        "barrer": (0.85, 0.1, 0.1)}.get(genre, (1, 0.92, 0.2)))
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def marquer_selection(self, morceaux, genre="surligner", couleur=None):
+        """Surligne / souligne / barre une sélection de texte [(page, premier mot, dernier mot)] (une seule étape à
+        annuler, même sur plusieurs pages)."""
+        for n, i, j in morceaux:
+            rects = self.rects_lignes(self.mots(n)[i:j + 1])
+            if rects:
+                self.marquer_texte(n, rects, genre, couleur)
+
+    # ---------------------------------------------------------------- dessins, formes, tampons, images
+
+    def ajouter_dessin(self, n, traits, couleur=(0.1, 0.2, 0.8), epaisseur=2.0):
+        """Dessin à main levée : traits = [[(x, y), …], …] en points de la page."""
+        traits = [[tuple(p) for p in t] for t in traits if len(t) >= 2]
+        if not traits:
+            return None
+        a = self.doc[n].add_ink_annot(traits)
+        a.set_colors(stroke=couleur)
+        a.set_border(width=epaisseur)
+        a.set_info(title="Anonymiseur")
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def ajouter_forme(self, n, genre, p0, p1, couleur=(0.85, 0.1, 0.1), epaisseur=2.0):
+        """Cadre, cercle, flèche ou trait de p0 à p1."""
+        page = self.doc[n]
+        if genre in ("fleche", "trait"):
+            a = page.add_line_annot(pymupdf.Point(p0), pymupdf.Point(p1))
+            if genre == "fleche":
+                a.set_line_ends(pymupdf.PDF_ANNOT_LE_NONE, pymupdf.PDF_ANNOT_LE_CLOSED_ARROW)
+                a.set_colors(stroke=couleur, fill=couleur)
+            else:
+                a.set_colors(stroke=couleur)
+        else:
+            rect = pymupdf.Rect(p0, p1).normalize()
+            if rect.width < 4 or rect.height < 4:
+                rect = pymupdf.Rect(rect.x0, rect.y0, rect.x0 + 60, rect.y0 + 40)
+            a = page.add_circle_annot(rect) if genre == "cercle" else page.add_rect_annot(rect)
+            a.set_colors(stroke=couleur)
+        a.set_border(width=epaisseur)
+        a.set_info(title="Anonymiseur")
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def ajouter_tampon(self, n, x, y, texte, couleur=(0.8, 0.1, 0.1), taille=16):
+        """Tampon (APPROUVÉ, CONFIDENTIEL, date…) : texte encadré, déplaçable et supprimable."""
+        page = self.doc[n]
+        largeur = pymupdf.get_text_length(texte, fontname="helv", fontsize=taille) + 16
+        rect = pymupdf.Rect(x, y, x + largeur, y + taille * 1.3 + 6)
+        # sans « rich text », le cadre prend la couleur du texte
+        a = page.add_freetext_annot(rect, texte, fontsize=taille, fontname="helv", text_color=couleur,
+                                    border_width=2, align=pymupdf.TEXT_ALIGN_CENTER)
+        a.set_info(title="Anonymiseur", subject="Tampon")
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def ajouter_image(self, n, rect, image, sujet="Image"):
+        """Image (signature, logo, photo) posée sur la page, déplaçable et supprimable. image : octets ou fichier."""
+        if not isinstance(image, (bytes, bytearray)):
+            image = Path(image).read_bytes()
+        a = self.doc[n].add_stamp_annot(pymupdf.Rect(rect), stamp=bytes(image))
+        a.set_info(title="Anonymiseur", subject=sujet)
+        a.update()
+        self.modifie = True
+        return a.xref
+
+    def _annotation(self, page, xref):
+        # la page doit rester vivante tant que l'annotation sert (référence faible côté PyMuPDF)
+        for a in page.annots() or []:
+            if a.xref == xref:
+                return a
+        raise KeyError(xref)
+
+    def deplacer_annotation(self, n, xref, dx, dy):
+        """Déplace un commentaire, un tampon, une image, une forme ou un dessin. Renvoie le nouvel xref."""
+        page = self.doc[n]
+        a = self._annotation(page, xref)
+        genre = a.type[1]
+        if genre in ("Ink", "Line"):  # ces annotations sont refaites, décalées (même couleur, même trait)
+            couleur = a.colors.get("stroke") or (0, 0, 0)
+            epaisseur = a.border.get("width") or 1.5
+            if genre == "Ink":
+                traits = [[(x + dx, y + dy) for x, y in t] for t in a.vertices]
+                page.delete_annot(a)
+                nouvel = self.ajouter_dessin(n, traits, couleur, epaisseur)
+            else:
+                (x0, y0), (x1, y1) = a.vertices[:2]
+                fleche = a.line_ends and a.line_ends[1] != pymupdf.PDF_ANNOT_LE_NONE
+                page.delete_annot(a)
+                nouvel = self.ajouter_forme(n, "fleche" if fleche else "trait", (x0 + dx, y0 + dy),
+                                            (x1 + dx, y1 + dy), couleur, epaisseur)
+            return nouvel
+        r = a.rect
+        a.set_rect(pymupdf.Rect(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy))
+        a.update()
+        self.modifie = True
+        return xref
+
+    def redimensionner_annotation(self, n, xref, facteur):
+        page = self.doc[n]
+        a = self._annotation(page, xref)
+        r = a.rect
+        a.set_rect(pymupdf.Rect(r.x0, r.y0, r.x0 + r.width * facteur, r.y0 + r.height * facteur))
+        a.update()
+        self.modifie = True
+
+    # ---------------------------------------------------------------- sommaire, liens, propriétés
+
+    def sommaire(self):
+        """[[niveau, titre, page (1 = première)], …]"""
+        return self.doc.get_toc(simple=True)
+
+    def ajouter_signet(self, titre, n, niveau=1):
+        toc = self.sommaire()
+        toc.append([niveau, titre, n + 1])
+        if all(e[0] == 1 for e in toc):  # sommaire à plat : signets rangés dans l’ordre des pages
+            toc.sort(key=lambda e: e[2])
+        self.doc.set_toc(toc)
+        self.modifie = True
+
+    def renommer_signet(self, i, titre):
+        toc = self.sommaire()
+        toc[i][1] = titre
+        self.doc.set_toc(toc)
+        self.modifie = True
+
+    def supprimer_signet(self, i):
+        toc = self.sommaire()
+        niveau = toc[i][0]
+        del toc[i]
+        # les sous-signets remontent d'un niveau (le sommaire reste valide)
+        while i < len(toc) and toc[i][0] > niveau:
+            toc[i][0] -= 1
+            i += 1
+        self.doc.set_toc(toc)
+        self.modifie = True
+
+    def liens(self, n):
+        """[{rect, page (n° de page 0..), uri}] des liens de la page."""
+        resultat = []
+        for l in self.doc[n].get_links():
+            if l.get("kind") == pymupdf.LINK_GOTO and l.get("page", -1) >= 0:
+                resultat.append({"rect": pymupdf.Rect(l["from"]), "page": l["page"], "uri": None,
+                                 "y": (l.get("to") or pymupdf.Point(0, 0)).y})
+            elif l.get("kind") == pymupdf.LINK_URI and l.get("uri"):
+                resultat.append({"rect": pymupdf.Rect(l["from"]), "page": None, "uri": l["uri"], "y": 0})
+        return resultat
+
+    def proprietes(self):
+        meta = self.doc.metadata or {}
+        taille = self.chemin.stat().st_size if self.chemin.exists() else 0
+        r = self.doc[0].rect if len(self.doc) else pymupdf.Rect(0, 0, 0, 0)
+        return {"fichier": str(self.chemin), "taille": taille, "pages": len(self.doc),
+                "format_page": f"{r.width / 72 * 25.4:.0f} × {r.height / 72 * 25.4:.0f} mm",
+                "version": meta.get("format", ""), "titre": meta.get("title", ""), "auteur": meta.get("author", ""),
+                "sujet": meta.get("subject", ""), "mots_cles": meta.get("keywords", ""),
+                "createur": meta.get("creator", ""), "producteur": meta.get("producer", ""),
+                "creation": meta.get("creationDate", ""), "modification": meta.get("modDate", ""),
+                "protege": bool(self.doc.is_encrypted or self.mot_de_passe),
+                "formulaire": bool(self.doc.is_form_pdf), "signets": len(self.sommaire())}
+
+    def changer_proprietes(self, titre=None, auteur=None, sujet=None, mots_cles=None):
+        meta = dict(self.doc.metadata or {})
+        for cle, valeur in (("title", titre), ("author", auteur), ("subject", sujet), ("keywords", mots_cles)):
+            if valeur is not None:
+                meta[cle] = valeur
+        self.doc.set_metadata({k: v for k, v in meta.items() if k not in ("format", "encryption")})
+        self.modifie = True
+
+    # ---------------------------------------------------------------- copies : réduite, protégée, images
+
+    def copie_reduite(self, sortie, dpi=150, qualite=75):
+        """Copie plus légère (images réduites à `dpi`, compression maximale). Renvoie (taille avant, après)."""
+        copie = pymupdf.open("pdf", self.doc.tobytes(garbage=0))
+        if copie.needs_pass and self.mot_de_passe:
+            copie.authenticate(self.mot_de_passe)
+        avant = len(self.doc.tobytes(garbage=3, deflate=True))
+        try:
+            copie.rewrite_images(dpi_threshold=dpi + 30, dpi_target=dpi, quality=qualite, lossy=True,
+                                 lossless=True, bitonal=True, color=True, gray=True, set_to_gray=False)
+        except (AttributeError, TypeError):
+            pass  # PyMuPDF trop ancien : compression seule
+        try:
+            copie.subset_fonts()
+        except Exception:  # noqa: BLE001
+            pass
+        copie.save(str(sortie), garbage=4, deflate=True, deflate_images=True, deflate_fonts=True, clean=True)
+        copie.close()
+        return avant, Path(sortie).stat().st_size
+
+    def copie_protegee(self, sortie, mot_de_passe, proprietaire=None, impression=True, copie=True):
+        """Copie protégée par mot de passe (chiffrement AES 256 bits)."""
+        droits = pymupdf.PDF_PERM_ACCESSIBILITY | pymupdf.PDF_PERM_ANNOTATE | pymupdf.PDF_PERM_FORM
+        if impression:
+            droits |= pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_PRINT_HQ
+        if copie:
+            droits |= pymupdf.PDF_PERM_COPY
+        self.doc.save(str(sortie), garbage=3, deflate=True, encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                      user_pw=mot_de_passe, owner_pw=proprietaire or mot_de_passe + "-proprietaire", permissions=droits)
+        return Path(sortie)
+
+    def exporter_images(self, dossier, pages=None, dpi=150, format_="png"):
+        """Pages enregistrées en images (PNG ou JPEG). Renvoie la liste des fichiers."""
+        dossier = Path(dossier)
+        dossier.mkdir(parents=True, exist_ok=True)
+        fichiers = []
+        for n in (pages if pages is not None else range(len(self.doc))):
+            pix = self.doc[n].get_pixmap(dpi=dpi, alpha=False)
+            f = dossier / f"{self.chemin.stem}_page{n + 1:03d}.{'jpg' if format_ == 'jpg' else 'png'}"
+            if format_ == "jpg":
+                pix.save(str(f), jpg_quality=90)
+            else:
+                pix.save(str(f))
+            fichiers.append(f)
+        return fichiers
+
     def extraire(self, pages, sortie):
         nouveau = pymupdf.open()
         for n in pages:
@@ -678,15 +1073,54 @@ class DocumentPDF:
     def enregistrer(self, sortie=None):
         """Enregistre (par défaut à la place du fichier ouvert, via un fichier temporaire)."""
         sortie = Path(sortie or self.chemin)
+        options = {"garbage": 3, "deflate": True}
+        if self.mot_de_passe:  # PDF protégé : l'enregistrement garde le même mot de passe
+            options.update(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=self.mot_de_passe,
+                           owner_pw=self.mot_de_passe, permissions=self.doc.permissions)
         if sortie.resolve() == self.chemin.resolve():
             temporaire = sortie.with_name(sortie.stem + ".enregistrement.pdf")
-            self.doc.save(str(temporaire), garbage=3, deflate=True)
+            self.doc.save(str(temporaire), **options)
             self.doc.close()
             os.replace(temporaire, sortie)
             self.doc = pymupdf.open(str(sortie))
+            if self.doc.needs_pass and self.mot_de_passe:
+                self.doc.authenticate(self.mot_de_passe)
             self.oublier()
         else:
-            self.doc.save(str(sortie), garbage=3, deflate=True)
+            self.doc.save(str(sortie), **options)
             self.chemin = sortie
         self.modifie = False
         return sortie
+
+
+# ------------------------------------------------------------------ annuler : un état gardé avant chaque modification
+
+MODIFICATIONS = ("remplacer", "pivoter", "supprimer_page", "deplacer_page", "ajouter_pdf", "copier_page_de",
+                 "page_blanche", "fractionner", "inserer_espace", "ajouter_champ", "changer_valeur", "modifier_champ",
+                 "supprimer_champ", "ajouter_note", "surligner", "texte_libre", "modifier_annotation",
+                 "supprimer_annotation", "rendre_cherchable", "marquer_texte", "marquer_selection", "ajouter_dessin", "ajouter_forme",
+                 "ajouter_tampon", "ajouter_image", "deplacer_annotation", "redimensionner_annotation",
+                 "ajouter_signet", "renommer_signet", "supprimer_signet", "changer_proprietes")
+
+
+def _avec_instantane(fonction):
+    import functools
+
+    @functools.wraps(fonction)
+    def modification(self, *args, **kwargs):
+        if self._profondeur:
+            return fonction(self, *args, **kwargs)
+        self.instantane()
+        self._profondeur += 1
+        try:
+            return fonction(self, *args, **kwargs)
+        except Exception:
+            self._annuler.pop()  # rien n'a changé : pas d'étape à annuler
+            raise
+        finally:
+            self._profondeur -= 1
+    return modification
+
+
+for _nom in MODIFICATIONS:
+    setattr(DocumentPDF, _nom, _avec_instantane(getattr(DocumentPDF, _nom)))

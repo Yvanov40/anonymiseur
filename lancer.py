@@ -11,10 +11,15 @@ def main():
         import anonymiser
         anonymiser.main()
         return
+    # PDF ouvert depuis l'Explorateur / le Finder : confié à la fenêtre déjà ouverte s'il y en a une
+    import systeme_pdf
+    fichiers, imprimer = systeme_pdf.fichiers_arguments(sys.argv[1:])
+    if fichiers and systeme_pdf.envoyer_a_instance(fichiers, "imprimer" if imprimer else "ouvrir"):
+        return
     import echelle
     echelle.activer_haute_resolution()
     import interface
-    interface.Application().lancer()
+    interface.Application(fichiers=fichiers, imprimer=imprimer).lancer()
 
 
 if __name__ == "__main__":

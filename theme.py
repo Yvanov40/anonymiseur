@@ -48,6 +48,11 @@ DEFAUT = {
     "ombres": True,
     "maj_auto": True,         # rechercher une mise à jour au démarrage
     "derniere_verification": 0,
+    "onglet": "anonymiser",   # fonction affichée au démarrage (la dernière utilisée)
+    "pdf_recents": [],        # lecteur PDF : derniers fichiers ouverts
+    "pdf_positions": {},      # lecteur PDF : page et zoom de chaque fichier, rouvert au même endroit
+    "pdf_vue": {},            # lecteur PDF : affichage (ajustement, double page, mode nuit…)
+    "signatures": [],         # lecteur PDF : signatures enregistrées (images PNG dans le dossier des réglages)
 }
 
 
