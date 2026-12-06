@@ -16,6 +16,7 @@ args = ["lancer.py", "--name", "Anonymiseur", "--onedir", "--noconfirm", "--clea
         "--hidden-import", "metadonnees", "--hidden-import", "theme", "--hidden-import", "maj",
         "--hidden-import", "relecture", "--hidden-import", "lecteur", "--hidden-import", "comptable",
         "--hidden-import", "edition_pdf", "--hidden-import", "formulaires", "--hidden-import", "lecteur_pdf",
+        "--hidden-import", "ecriture_scan",
         "--hidden-import", "PIL.ImageTk", "--hidden-import", "PIL._tkinter_finder",
         "--collect-data", "certifi",
         "--exclude-module", "torch", "--exclude-module", "matplotlib", "--exclude-module", "IPython",

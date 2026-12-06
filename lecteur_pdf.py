@@ -1071,6 +1071,79 @@ class LecteurPDF(tk.Frame):
                 self.ocr_en_cours.discard(n)
         threading.Thread(target=travail, daemon=True).start()
 
+    def _apercu_scan(self, parent, ligne, valeur):
+        """Aperçu en direct (avant / après) d'une modification de scan, recalculé quand on s'arrête de taper."""
+        th = self.th
+        cadre = tk.Frame(parent, bg=th.carte)
+        cadre.pack(fill="x", pady=(px(10), 0))
+        info = tk.Label(cadre, text="Aperçu : tapez le nouveau texte…", bg=th.carte, fg=th.discret, font=th.f(9),
+                        anchor="w", justify="left", wraplength=px(560))
+        info.pack(fill="x")
+        images = {}
+        etiquettes = []
+        for titre in ("Avant", "Après"):
+            ligne_cadre = tk.Frame(cadre, bg=th.carte)
+            ligne_cadre.pack(fill="x", pady=(px(4), 0))
+            tk.Label(ligne_cadre, text=titre, width=6, bg=th.carte, fg=th.discret, font=th.f(9), anchor="w").pack(
+                side="left")
+            e = tk.Label(ligne_cadre, bg="#ffffff", bd=1, relief="solid")
+            e.pack(side="left")
+            etiquettes.append(e)
+        pdf = self.pdf
+        try:
+            scan = pdf._image_scan(ligne.page)  # lu ici (fil de la fenêtre) : le calcul ne touche plus au document
+        except Exception as e:  # noqa: BLE001
+            info.configure(text=f"Aperçu indisponible : {e}")
+            return
+        etat = {"demande": None, "travail": False, "minuterie": None}
+
+        def montrer(avant, apres, explication, texte):
+            if not cadre.winfo_exists() or texte != valeur.get():
+                return
+            largeur = px(560)
+            for e, image in zip(etiquettes, (avant, apres)):
+                k = min(2.0, largeur / max(1, image.width))
+                petite = image.resize((max(1, int(image.width * k)), max(1, int(image.height * k))))
+                images[e] = theme.photo(petite)
+                e.configure(image=images[e])
+            info.configure(text="Aperçu — " + explication)
+
+        def calculer():
+            texte = etat["demande"]
+            etat["travail"] = True
+
+            def travail():
+                try:
+                    avant, apres, explication = pdf.apercu(ligne, texte, scan=scan)
+                    self.after(0, lambda: montrer(avant, apres, explication, texte))
+                except Exception as e:  # noqa: BLE001
+                    message = f"Aperçu indisponible : {e}"
+                    self.after(0, lambda: info.winfo_exists() and info.configure(text=message))
+                finally:
+                    def fini():
+                        etat["travail"] = False
+                        if cadre.winfo_exists() and etat["demande"] != texte:
+                            calculer()
+                    self.after(0, fini)
+            threading.Thread(target=travail, daemon=True).start()
+
+        def changement(*_):
+            if etat["minuterie"]:
+                self.after_cancel(etat["minuterie"])
+
+            def lancer():
+                etat["minuterie"] = None
+                if not cadre.winfo_exists() or valeur.get() == ligne.texte:
+                    return
+                etat["demande"] = valeur.get()
+                if pdf._banques.get(ligne.page) is None:
+                    info.configure(text="Aperçu : lecture des lettres de la page (quelques secondes, une seule fois)…")
+                if not etat["travail"]:
+                    calculer()
+            etat["minuterie"] = self.after(450, lancer)
+        valeur.trace_add("write", changement)
+        self._apercu_etat = etat  # pour l'autotest
+
     def fenetre_modification(self, ligne):
         th = self.th
         f = tk.Toplevel(self)
@@ -1094,6 +1167,8 @@ class LecteurPDF(tk.Frame):
         champ.pack(fill="x", ipady=px(6))
         champ.focus_set()
         champ.select_range(0, "end")
+        if ligne.scan:
+            self._apercu_scan(i, ligne, valeur)
         boutons = tk.Frame(i, bg=th.carte)
         boutons.pack(fill="x", pady=(px(10), 0))
 
