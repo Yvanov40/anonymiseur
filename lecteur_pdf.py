@@ -31,8 +31,8 @@ STYLE_ICONE = {"souligner": ("underline",), "barrer": ("overstrike",), "ecrire":
 AIDE_OUTILS = {
     "lire": "Lecture. Glissez sur le texte pour le sélectionner (Ctrl+C pour copier, clic droit pour surligner…), "
             "glissez un commentaire, un tampon ou une signature pour le déplacer.",
-    "texte": "Survolez un bloc de texte : clic pour le modifier, glisser pour le déplacer (Maj : une seule ligne). "
-             "Pages scannées : le texte est d’abord lu par OCR.",
+    "texte": "Cliquez dans un bloc de texte et écrivez directement dans la page (clic à côté pour valider, Échap "
+             "pour annuler) ; glissez-le pour le déplacer (Maj : une seule ligne). Scans : lus d’abord par OCR.",
     "surligner": "Glissez sur le texte à surligner (sur un scan sans texte : la zone est encadrée).",
     "souligner": "Glissez sur le texte à souligner.",
     "barrer": "Glissez sur le texte à barrer.",
@@ -139,6 +139,23 @@ class Infobulle:
             self.fenetre = None
 
 
+TYPES_COMMENTAIRES = {"Text": ("💬", "Note"), "FreeText": ("T", "Texte"), "Highlight": ("🖍", "Surlignage"),
+                      "Underline": ("U", "Soulignement"), "StrikeOut": ("S", "Barré"), "Squiggly": ("~", "Ondulé"),
+                      "Ink": ("✏", "Dessin"), "Square": ("▭", "Cadre"), "Circle": ("◯", "Cercle"),
+                      "Line": ("➝", "Flèche"), "Stamp": ("▣", "Tampon ou image"), "Polygon": ("⬠", "Forme"),
+                      "PolyLine": ("⌇", "Trait"), "FileAttachment": ("📎", "Pièce jointe"), "Caret": ("‸", "Insertion")}
+
+
+def fichier_libre(dossier, nom, extension=".pdf"):
+    """dossier/nom.pdf, ou « nom (2).pdf »… si ce fichier existe déjà (rien n'est écrasé)."""
+    cible = Path(dossier) / f"{nom}{extension}"
+    k = 2
+    while cible.exists():
+        cible = Path(dossier) / f"{nom} ({k}){extension}"
+        k += 1
+    return cible
+
+
 class LecteurPDF(tk.Frame):
     def __init__(self, parent, app):
         self.app, self.th = app, app.th
@@ -169,6 +186,7 @@ class LecteurPDF(tk.Frame):
         self._calques, self._infos, self._signets = [], {}, []
         self.historique = []                         # pages quittées en suivant un lien (Retour arrière)
         self.panneau = "pages"
+        self._commentaires, self._renommage, self._sur_place = [], None, None
         self.construire()
         if app.document_pdf is not None and app.document_pdf not in app.documents_pdf:
             app.documents_pdf.append(app.document_pdf)
@@ -205,7 +223,8 @@ class LecteurPDF(tk.Frame):
         tk.Checkbutton(entete, text="Tout replier", variable=self.tout_replier, command=self.basculer_tout,
                        bg=th.carte, fg=th.discret, selectcolor=th.carte_haute, activebackground=th.carte,
                        activeforeground=th.texte, font=th.f(9), bd=0, highlightthickness=0).pack(side="right")
-        self.choix_panneau = Selecteur(gauche.interieur, th, [("pages", "Pages"), ("signets", "Signets")], "pages",
+        self.choix_panneau = Selecteur(gauche.interieur, th, [("pages", "Pages"), ("signets", "Signets"),
+                                                              ("commentaires", "Notes")], "pages",
                                        self.choisir_panneau)
         self.choix_panneau.pack(fill="x", pady=(0, px(4)))
         self.cadre_pages = cadre = tk.Frame(gauche.interieur, bg=th.carte)
@@ -219,6 +238,7 @@ class LecteurPDF(tk.Frame):
         tv.bind("<ButtonPress-1>", self.arbre_appui)
         tv.bind("<B1-Motion>", self.arbre_glisse)
         tv.bind("<ButtonRelease-1>", self.arbre_relache)
+        tv.bind("<Double-Button-1>", self.arbre_double_clic)
         tv.bind("<Button-2>" if MAC else "<Button-3>", self.arbre_menu)
         if MAC:
             tv.bind("<Control-Button-1>", self.arbre_menu)
@@ -242,6 +262,7 @@ class LecteurPDF(tk.Frame):
         self.liste_signets.bind("<<ListboxSelect>>", self.aller_signet)
         self.liste_signets.bind("<Double-Button-1>", lambda e: self.renommer_signet())
         self.liste_signets.bind("<Button-2>" if MAC else "<Button-3>", self.menu_signet)
+        self.construire_commentaires(gauche.interieur)
 
         # pages
         self.centre = centre = Carte(corps, th, marge=2)
@@ -554,6 +575,9 @@ class LecteurPDF(tk.Frame):
             return messagebox.askyesno("Lecteur PDF", f"« {document.converti_depuis.name} » a été converti en PDF "
                                                       "mais ce PDF n'est pas enregistré. Le fermer quand même ?",
                                        parent=self)
+        if document is not None and getattr(document, "temporaire", False):
+            return messagebox.askyesno("Lecteur PDF", f"« {document.titre}.pdf » est un nouveau PDF qui n’est pas "
+                                                      "encore enregistré. Le fermer quand même ?", parent=self)
         if document is not None and document.modifie:
             return messagebox.askyesno("Lecteur PDF", f"« {document.chemin.name} » a des modifications non "
                                                       "enregistrées. Les abandonner ?", parent=self)
@@ -667,6 +691,7 @@ class LecteurPDF(tk.Frame):
         return None
 
     def activer(self, document, page=0):
+        self.valider_sur_place()
         if document is not self.pdf:
             self.memoriser()
             self.app.document_pdf = document
@@ -689,10 +714,9 @@ class LecteurPDF(tk.Frame):
         self.historique = []
         self.toile.yview_moveto(0)
         self.mise_en_page()
-        if self.panneau == "signets":
-            self.remplir_signets()
+        self.rafraichir_panneau()
         if self.pdf is not None:
-            self.statut(f"{self.pdf.chemin.name} : {len(self.pdf)} page(s). {AIDE_OUTILS[self.outil]}")
+            self.statut(f"{self.pdf.titre} : {len(self.pdf)} page(s). {AIDE_OUTILS[self.outil]}")
 
     def fermer_document(self, document=None):
         document = document or self.pdf
@@ -704,7 +728,7 @@ class LecteurPDF(tk.Frame):
         self.documents.remove(document)
         self.oublier_rendus(document)
         document.fermer()
-        if getattr(document, "converti_depuis", None):
+        if getattr(document, "converti_depuis", None) or getattr(document, "temporaire", False):
             import conversion_pdf
             conversion_pdf.nettoyer(document.chemin)
         if document is self.pdf:
@@ -713,11 +737,14 @@ class LecteurPDF(tk.Frame):
         self.dessiner_vignettes()
 
     def enregistrer(self, document=None):
+        self.valider_sur_place()
         document = document or self.pdf
         if document is None:
             return
-        if getattr(document, "converti_depuis", None):  # PDF issu d'une conversion : choisir où l'enregistrer
-            return self.enregistrer_sous(document)
+        if getattr(document, "converti_depuis", None) or getattr(document, "temporaire", False):
+            return self.enregistrer_sous(document)  # conversion, PDF combiné ou fractionné : choisir où
+        if getattr(document, "nom", None) and document.nom != document.chemin.stem:
+            return self.enregistrer_renomme(document)
         try:
             document.enregistrer()
             self.statut(f"✓ Enregistré : {document.chemin.name}")
@@ -728,29 +755,86 @@ class LecteurPDF(tk.Frame):
         self.mise_en_page()
 
     def enregistrer_sous(self, document=None):
+        self.valider_sur_place()
         document = document or self.pdf
         if document is None:
             return
         origine = getattr(document, "converti_depuis", None)
+        nom = getattr(document, "nom", None) or (origine.stem if origine else document.chemin.stem + "_modifie")
         f = filedialog.asksaveasfilename(parent=self, title="Enregistrer le PDF sous", defaultextension=".pdf",
-                                         initialfile=(origine.stem + ".pdf") if origine else
-                                         document.chemin.stem + "_modifie.pdf",
-                                         initialdir=str((origine or document.chemin).parent),
+                                         initialfile=nom + ".pdf", initialdir=str(self.dossier_de(document)),
                                          filetypes=[("PDF", "*.pdf")])
         if f:
-            temporaire = document.chemin if origine else None
-            try:
-                document.enregistrer(f)
-            except Exception as e:  # noqa: BLE001
-                messagebox.showerror("Lecteur PDF", f"Enregistrement impossible : {e}", parent=self)
+            self.enregistrer_vers(document, Path(f))
+
+    def dossier_de(self, document):
+        """Dossier proposé pour enregistrer : celui du fichier, ou de l'original (conversion, PDF combiné…)."""
+        origine = getattr(document, "converti_depuis", None) or getattr(document, "dossier", None)
+        return Path(origine).parent if getattr(document, "converti_depuis", None) else Path(
+            origine or document.chemin.parent)
+
+    def enregistrer_vers(self, document, cible):
+        """Enregistre le document dans le fichier cible ; un nouveau PDF (conversion, combiné, fractionné) devient
+        ce fichier."""
+        ancien = Path(document.chemin)
+        nouveau = getattr(document, "converti_depuis", None) or getattr(document, "temporaire", False)
+        try:
+            document.enregistrer(cible)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Lecteur PDF", f"Enregistrement impossible : {e}", parent=self)
+            return False
+        document.nom = None  # le nom est désormais celui du fichier
+        if nouveau:
+            document.converti_depuis, document.temporaire = None, False
+            if getattr(document, "dossier", None):
+                document.dossier = None
+            self.app.document_renomme(ancien, document.chemin)
+            import conversion_pdf
+            conversion_pdf.nettoyer(ancien)
+        self.ajouter_recent(document.chemin)
+        self.statut(f"✓ Enregistré : {Path(cible).name}")
+        self.mise_en_page()
+        return True
+
+    def enregistrer_renomme(self, document):
+        """Document renommé alors que son fichier était utilisé ailleurs : enregistré sous son nouveau nom
+        (l'ancien fichier est retiré s'il est libre)."""
+        ancien = Path(document.chemin)
+        cible = ancien.with_name(document.nom + ".pdf")
+        if cible.exists() and not messagebox.askyesno(
+                "Lecteur PDF", f"« {cible.name} » existe déjà dans ce dossier. Le remplacer ?", parent=self):
+            return self.enregistrer_sous(document)
+        if not self.enregistrer_vers(document, cible):
+            return
+        try:
+            ancien.unlink()
+            self.app.document_renomme(ancien, cible)
+            self.statut(f"✓ Enregistré et renommé : {cible.name}")
+        except OSError:
+            self.statut(f"✓ Enregistré sous {cible.name} (« {ancien.name} », encore utilisé, est resté en place)")
+
+    def enregistrer_tout(self):
+        """Enregistre tous les documents modifiés ; les nouveaux PDF (combinés, fractionnés, convertis) vont,
+        sous leur nom, dans un dossier choisi une seule fois."""
+        nouveaux = [d for d in self.documents if getattr(d, "converti_depuis", None) or getattr(d, "temporaire", False)]
+        modifies = [d for d in self.documents if d.modifie and d not in nouveaux]
+        if not nouveaux and not modifies:
+            self.statut("Rien à enregistrer : aucun document modifié.")
+            return
+        if nouveaux:
+            dossier = filedialog.askdirectory(parent=self, mustexist=False, initialdir=str(self.dossier_de(nouveaux[0])),
+                                              title=f"Dossier où enregistrer les {len(nouveaux)} nouveau(x) PDF")
+            if not dossier:
                 return
-            if origine:
-                document.converti_depuis = None
-                import conversion_pdf
-                conversion_pdf.nettoyer(temporaire)
-            self.ajouter_recent(document.chemin)
-            self.statut(f"✓ Enregistré : {Path(f).name}")
-            self.mise_en_page()
+            dossier = Path(dossier)
+            dossier.mkdir(parents=True, exist_ok=True)
+            for d in nouveaux:
+                self.enregistrer_vers(d, fichier_libre(dossier, d.titre))
+        for d in modifies:
+            self.enregistrer(d)
+        self.dessiner_vignettes()
+        self.statut(f"✓ {len(nouveaux) + len(modifies)} document(s) enregistré(s)"
+                    + (f" — nouveaux PDF dans « {dossier} »" if nouveaux else ""))
 
     def imprimer(self):
         """Impression de ce qui est affiché (modifications comprises, même non enregistrées)."""
@@ -902,8 +986,7 @@ class LecteurPDF(tk.Frame):
         self.survol = None
         self.selection = []
         self.mise_en_page()
-        if self.panneau == "signets":
-            self.remplir_signets()
+        self.rafraichir_panneau()
         if message:
             self.statut(message + (" (pensez à enregistrer)" if document.modifie else ""))
 
@@ -985,7 +1068,7 @@ class LecteurPDF(tk.Frame):
             return
         f = filedialog.asksaveasfilename(parent=self, title="Enregistrer les pages extraites",
                                          defaultextension=".pdf", initialdir=str(self.pdf.chemin.parent),
-                                         initialfile=self.pdf.chemin.stem + "_extrait.pdf", filetypes=[("PDF", "*.pdf")])
+                                         initialfile=self.pdf.titre + "_extrait.pdf", filetypes=[("PDF", "*.pdf")])
         if f:
             self.pdf.extraire(pages, f)
             self.statut(f"✓ {len(pages)} page(s) extraite(s) dans {Path(f).name}")
@@ -1175,6 +1258,8 @@ class LecteurPDF(tk.Frame):
     # ------------------------------------------------------------ annuler / rétablir
 
     def annuler(self):
+        if self._sur_place is not None:  # Ctrl+Z hors du champ pendant la saisie : on abandonne la saisie
+            return self.annuler_sur_place()
         if self.pdf is None or not self.pdf.peut_annuler():
             self.statut("Rien à annuler.")
             return
@@ -1240,7 +1325,7 @@ class LecteurPDF(tk.Frame):
             y += max(rects[i].height for i in r) * echelle + px(18)
         self.hauteur_totale = y
         c.configure(scrollregion=(0, 0, max(l, plus_large + px(40)), y))
-        self.titre.configure(text=self.pdf.chemin.name + (" — modifié" if self.pdf.modifie else ""))
+        self.titre.configure(text=self.pdf.titre + ".pdf" + (" — modifié" if self.pdf.modifie else ""))
         self.lib_zoom.configure(text=f"{round(echelle / (self.winfo_fpixels('1i') / 72) * 100)} %")
         self.lib_pages.configure(text=f"/ {len(rects)}")
         self.dessiner()
@@ -1294,6 +1379,8 @@ class LecteurPDF(tk.Frame):
                                    outline=self.th.second, width=3 if k == self.rang else 1)
         if self.survol is not None:
             self.encadrer(self.survol, "survol")
+        if self._sur_place is not None:
+            self.placer_sur_place()
         if self.outil in ("formulaire", "lire"):
             self.dessiner_noms_champs()
         self.dessiner_selection()
@@ -1521,14 +1608,23 @@ class LecteurPDF(tk.Frame):
     def choisir_panneau(self, panneau):
         self.panneau = panneau
         self.choix_panneau.choisir(panneau)
+        for cadre in (self.cadre_pages, self.cadre_signets, self.cadre_commentaires):
+            cadre.pack_forget()
         if panneau == "signets":
-            self.cadre_pages.pack_forget()
             self.cadre_signets.pack(fill="both", expand=True)
             self.remplir_signets()
+        elif panneau == "commentaires":
+            self.cadre_commentaires.pack(fill="both", expand=True)
+            self.remplir_commentaires()
         else:
-            self.cadre_signets.pack_forget()
             self.cadre_pages.pack(fill="y", expand=True)
             self.dessiner_vignettes()
+
+    def rafraichir_panneau(self):
+        if self.panneau == "signets":
+            self.remplir_signets()
+        elif self.panneau == "commentaires":
+            self.remplir_commentaires()
 
     def dessiner_vignettes(self):
         if self.panneau != "pages":
@@ -1551,11 +1647,15 @@ class LecteurPDF(tk.Frame):
             h_tete = px(26)
             c.create_rectangle(px(2), y, largeur_arbre, y + h_tete, outline="",
                                fill=th.accent_doux if actif else th.carte_haute)
-            nom = d.chemin.name if len(d.chemin.name) <= 22 else d.chemin.name[:20] + "…"
+            nom = d.titre + ".pdf"
+            nom = nom if len(nom) <= 22 else nom[:20] + "…"
             c.create_text(px(8), y + h_tete / 2, anchor="w", font=th.f(9, "bold"), fill=th.texte,
                           text=f"{'▸' if replie else '▾'} {nom}{' •' if d.modifie else ''}")
             c.create_text(largeur_arbre - px(6), y + h_tete / 2, anchor="e", text="✕", fill=th.discret,
                           font=th.f(9))
+            if self._renommage and self._renommage["document"] is d:  # nom en cours de modification
+                c.create_window(px(18), y + 2, window=self._renommage["champ"], anchor="nw",
+                                width=largeur_arbre - px(42), height=h_tete - 4)
             self.zones_arbre.append((y, y + h_tete, "tete", d, None))
             y += h_tete + px(6)
             if replie:
@@ -1645,7 +1745,7 @@ class LecteurPDF(tk.Frame):
         if genre == "tete":
             if x0 >= self.toile_vignettes.winfo_width() - px(24):
                 return self.fermer_document(d)
-            if d is self.pdf or id(d) in self.replies:
+            if x0 <= px(22) or id(d) in self.replies:  # la flèche (ou un PDF replié) : replier / déplier
                 (self.replies.discard if id(d) in self.replies else self.replies.add)(id(d))
             self.activer(d)
         else:
@@ -1658,13 +1758,17 @@ class LecteurPDF(tk.Frame):
         _a, _b, genre, d, n = zone
         m = self._menu()
         if genre == "tete":
-            m.add_command(label=d.chemin.name, state="disabled")
+            m.add_command(label=d.titre + ".pdf", state="disabled")
             m.add_separator()
+            m.add_command(label="✎  Renommer…", command=lambda: self.renommer(d))
             m.add_command(label="Enregistrer", command=lambda: self.enregistrer(d))
             m.add_command(label="Enregistrer sous…", command=lambda: self.enregistrer_sous(d))
             m.add_command(label="Replier / déplier", command=lambda: (
                 (self.replies.discard if id(d) in self.replies else self.replies.add)(id(d)),
                 self.dessiner_vignettes()))
+            m.add_command(label="Fractionner ce PDF…", command=lambda: self.fractionner_pdf(d))
+            m.add_command(label="Combiner avec d’autres PDF…", command=lambda: self.combiner(d))
+            m.add_separator()
             m.add_command(label="Fermer", command=lambda: self.fermer_document(d))
         else:
             if d is not self.pdf:
@@ -1681,6 +1785,481 @@ class LecteurPDF(tk.Frame):
             m.add_command(label="Astuce : glissez une vignette pour la déplacer (ou la copier dans un autre PDF)",
                           state="disabled")
         m.tk_popup(e.x_root, e.y_root)
+
+    def arbre_double_clic(self, e):
+        """Double-clic sur le nom d'un document : le renommer."""
+        zone = self.zone_arbre(e.y)
+        if zone and zone[2] == "tete" and px(22) < e.x < self.toile_vignettes.winfo_width() - px(24):
+            self.renommer(zone[3])
+        return "break"
+
+    # ------------------------------------------------------------ renommer, combiner, fractionner
+
+    def renommer(self, document=None):
+        """Renommer un document : son nom devient un champ dans la liste (Entrée valide, Échap annule)."""
+        document = document or self.pdf
+        if document is None:
+            return
+        self.finir_renommage(False)
+        if self.panneau != "pages":
+            self.choisir_panneau("pages")
+        th = self.th
+        champ = tk.Entry(self.toile_vignettes, bg=th.carte_haute, fg=th.texte, relief="flat", font=th.f(9, "bold"),
+                         insertbackground=th.texte, highlightthickness=1, highlightbackground=th.accent,
+                         highlightcolor=th.accent)
+        champ.insert(0, document.titre)
+        champ.select_range(0, "end")
+        champ.icursor("end")
+        self._renommage = {"document": document, "champ": champ}
+        for seq in ("<Return>", "<KP_Enter>"):
+            champ.bind(seq, lambda e: (self.finir_renommage(True), "break")[1])
+        champ.bind("<Escape>", lambda e: (self.finir_renommage(False), "break")[1])
+
+        def perte(_e=None):  # clic ailleurs : le nom tapé est gardé
+            self.after(150, lambda: self._renommage is not None and self._renommage["champ"] is champ
+                       and self._focus() is not champ and self.finir_renommage(True))
+        champ.bind("<FocusOut>", perte)
+        self.dessiner_vignettes()
+        zone = next((z for z in self.zones_arbre if z[2] == "tete" and z[3] is document), None)
+        c = self.toile_vignettes
+        if zone is not None and not (c.canvasy(0) <= zone[0] <= c.canvasy(0) + c.winfo_height() - px(30)):
+            region = c.cget("scrollregion").split()
+            c.yview_moveto(max(0, zone[0] - px(4)) / max(1.0, float(region[3]) if len(region) == 4 else 1.0))
+            self.dessiner_vignettes()
+        champ.focus_set()
+        nouveau = getattr(document, "converti_depuis", None) or getattr(document, "temporaire", False)
+        self.statut("Nouveau nom : Entrée pour valider, Échap pour annuler. " +
+                    ("Ce nom sera proposé à l’enregistrement et gardé à l’export." if nouveau else
+                     "Le fichier est renommé sur le disque ; l’export anonymisé garde ce nom."))
+
+    def finir_renommage(self, garder=True):
+        r, self._renommage = self._renommage, None
+        if r is None:
+            return
+        nom = r["champ"].get()
+        try:
+            r["champ"].destroy()
+        except tk.TclError:
+            pass
+        if garder:
+            self.appliquer_nom(r["document"], nom)
+        self.dessiner_vignettes()
+
+    def appliquer_nom(self, document, nom):
+        """Nouveau nom d'un document. Un PDF enregistré est renommé sur le disque (s'il est utilisé ailleurs, le
+        nom est appliqué au prochain enregistrement) ; un nouveau PDF (conversion, combiné…) garde ce nom pour
+        l'enregistrement. Dans tous les cas l'export anonymisé reprend ce nom."""
+        nom = E.nom_de_fichier(nom)
+        if not nom or nom == document.titre:
+            return False
+        if getattr(document, "converti_depuis", None) or getattr(document, "temporaire", False):
+            document.nom = nom
+            self.statut(f"✓ Renommé « {nom}.pdf » — ce nom sera proposé à l’enregistrement et gardé à l’export.")
+        else:
+            ancien = Path(document.chemin)
+            try:
+                document.renommer_fichier(ancien.with_name(nom + ".pdf"))
+            except FileExistsError as e:
+                messagebox.showerror("Liasse", f"Impossible de renommer : {e}.", parent=self)
+                return False
+            except OSError:
+                document.nom = nom
+                self.statut(f"« {ancien.name} » est utilisé par un autre logiciel : il prendra le nom « {nom}.pdf » "
+                            "au prochain enregistrement (l’export anonymisé garde déjà ce nom).")
+            else:
+                document.nom = None
+                self.app.document_renomme(ancien, document.chemin)
+                recents = self.app.reglages.get("pdf_recents", [])
+                self.app.reglages["pdf_recents"] = [str(document.chemin.resolve()) if c == str(ancien.resolve())
+                                                    else c for c in recents]
+                self._sauver_reglages()
+                self.statut(f"✓ Fichier renommé : {nom}.pdf")
+        esp = getattr(self.app, "espace", None)
+        if esp is not None and not esp.vide:
+            esp.remplir_docs()
+        self.mise_en_page()
+        return True
+
+    def ouvrir_nouveau(self, chemin, nom, dossier, activer=True):
+        """PDF créé par Liasse (combiné, fractionné) : ouvert, pas encore enregistré, sous le nom donné."""
+        d = E.DocumentPDF(chemin)
+        d.temporaire, d.nom, d.dossier, d.modifie = True, nom, Path(dossier), True
+        self.documents.append(d)
+        if self.tout_replier.get():
+            self.replies.add(id(d))
+        if activer:
+            self.activer(d, 0)
+        return d
+
+    def combiner(self, premier=None):
+        """Réunit plusieurs PDF (ouverts, ou ajoutés ici) en un nouveau PDF, dans l'ordre choisi."""
+        th = self.th
+        ordre = list(self.documents)
+        if premier in ordre:
+            ordre.remove(premier)
+            ordre.insert(0, premier)
+        f, i = self._fenetre("Combiner des PDF")
+        tk.Label(i, text="Combiner des PDF", bg=th.carte, fg=th.texte, font=th.f(12, "bold"), anchor="w").pack(fill="x")
+        tk.Label(i, text="Les documents sont mis bout à bout dans cet ordre (modifications non enregistrées "
+                         "comprises). Le PDF obtenu s’ouvre dans Liasse : relisez-le, puis enregistrez-le.",
+                 bg=th.carte, fg=th.discret, font=th.f(9), anchor="w", justify="left", wraplength=px(480)).pack(
+            fill="x", pady=(0, px(8)))
+        ligne = tk.Frame(i, bg=th.carte)
+        ligne.pack(fill="both", expand=True)
+        liste = tk.Listbox(ligne, height=8, width=44, bg=th.carte_haute, fg=th.texte, relief="flat",
+                           highlightthickness=1, highlightbackground=th.bordure, highlightcolor=th.accent,
+                           selectbackground=th.accent_doux, selectforeground=th.texte, activestyle="none",
+                           font=th.f(10), exportselection=False)
+        liste.pack(side="left", fill="both", expand=True)
+        cote = tk.Frame(ligne, bg=th.carte)
+        cote.pack(side="left", fill="y", padx=(px(8), 0))
+        total = tk.Label(i, bg=th.carte, fg=th.discret, font=th.f(9), anchor="w")
+
+        def remplir(choix=None):
+            liste.delete(0, "end")
+            for k, d in enumerate(ordre):
+                liste.insert("end", f"{k + 1}.  {d.titre}.pdf   ·  {len(d)} p.")
+            if choix is not None and ordre:
+                liste.selection_set(choix)
+                liste.see(choix)
+            total.configure(text=f"{len(ordre)} document(s), {sum(len(d) for d in ordre)} page(s) au total")
+
+        def choisi():
+            sel = liste.curselection()
+            return sel[0] if sel else None
+
+        def bouger(sens):
+            k = choisi()
+            if k is None or not 0 <= k + sens < len(ordre):
+                return
+            ordre[k], ordre[k + sens] = ordre[k + sens], ordre[k]
+            remplir(k + sens)
+
+        def retirer():
+            k = choisi()
+            if k is not None:
+                ordre.pop(k)
+                remplir(min(k, len(ordre) - 1) if ordre else None)
+
+        def ajouter():
+            for c in filedialog.askopenfilenames(parent=f, title="PDF à ajouter", filetypes=[("PDF", "*.pdf")]):
+                self.ouvrir(c)
+                d = next((d for d in self.documents if Path(d.chemin).resolve() == Path(c).resolve()), None)
+                if d is not None and d not in ordre:
+                    ordre.append(d)
+            remplir(len(ordre) - 1 if ordre else None)
+        for texte, commande in (("▲  Monter", lambda: bouger(-1)), ("▼  Descendre", lambda: bouger(1)),
+                                ("✕  Retirer", retirer), ("＋  Ajouter des PDF…", ajouter)):
+            Bouton(cote, th, texte, commande, "neutre", petit=True, largeur=150).pack(fill="x", pady=(0, px(4)))
+        liste.bind("<Alt-Up>", lambda e: bouger(-1))
+        liste.bind("<Alt-Down>", lambda e: bouger(1))
+        total.pack(fill="x", pady=(px(6), px(6)))
+        nom = tk.StringVar(value="Documents combinés")
+        rang = tk.Frame(i, bg=th.carte)
+        rang.pack(fill="x")
+        tk.Label(rang, text="Nom du nouveau PDF :", bg=th.carte, fg=th.texte, font=th.f(10)).pack(side="left")
+        champ = tk.Entry(rang, textvariable=nom, width=34, bg=th.carte_haute, fg=th.texte, relief="flat",
+                         insertbackground=th.texte, font=th.f(10), highlightthickness=1,
+                         highlightbackground=th.bordure, highlightcolor=th.accent)
+        champ.pack(side="left", fill="x", expand=True, padx=(px(6), 0), ipady=px(3))
+        signets = tk.BooleanVar(value=True)
+        tk.Checkbutton(i, text="Un signet par document (sommaire du PDF combiné)", variable=signets, bg=th.carte,
+                       fg=th.texte, selectcolor=th.carte_haute, activebackground=th.carte, font=th.f(9), bd=0,
+                       highlightthickness=0, anchor="w").pack(fill="x", pady=(px(6), 0))
+
+        def valider():
+            if len(ordre) < 2:
+                messagebox.showinfo("Combiner des PDF", "Il faut au moins deux documents : ouvrez-en d’autres ou "
+                                                        "utilisez « Ajouter des PDF… ».", parent=f)
+                return
+            choix = E.nom_de_fichier(nom.get()) or "Documents combinés"
+            f.destroy()
+            self.creer_combine(list(ordre), choix, signets.get())
+        remplir(0 if ordre else None)
+        self._boutons_fenetre(f, i, "Combiner", valider)
+        self._combinaison = {"fenetre": f, "ordre": ordre, "nom": nom, "valider": valider}  # pour l'autotest
+
+    def creer_combine(self, documents, nom, signets=True):
+        import conversion_pdf
+        sortie = conversion_pdf.dossier_temporaire() / f"{nom}.pdf"
+        try:
+            pages = E.combiner(documents, sortie, signets)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Liasse", f"Combinaison impossible : {e}", parent=self)
+            return None
+        d = self.ouvrir_nouveau(sortie, nom, self.dossier_de(documents[0]))
+        self.statut(f"✓ {len(documents)} PDF combinés dans « {nom}.pdf » ({pages} pages) — pas encore enregistré : "
+                    "« Enregistrer » ou « Tout enregistrer ».")
+        return d
+
+    def fractionner_pdf(self, document=None):
+        """Découpe un PDF en plusieurs fichiers (toutes les N pages, à des pages choisies, page par page ou par
+        signet) ; les parties s'ouvrent dans Liasse ou sont enregistrées tout de suite."""
+        document = document or self.pdf
+        if document is None:
+            return
+        th = self.th
+        n = len(document)
+        sommaire = document.sommaire()
+        f, i = self._fenetre("Fractionner un PDF")
+        tk.Label(i, text=f"Fractionner « {document.titre}.pdf »  ·  {n} pages", bg=th.carte, fg=th.texte,
+                 font=th.f(12, "bold"), anchor="w").pack(fill="x", pady=(0, px(8)))
+        mode = tk.StringVar(value="tranches")
+        pas = tk.StringVar(value=str(max(1, (n + 1) // 2)))
+        avant = tk.StringVar()
+        base = tk.StringVar(value=document.titre)
+        destination = tk.StringVar(value="ouvrir")
+        options = dict(bg=th.carte, fg=th.texte, selectcolor=th.carte_haute, activebackground=th.carte,
+                       activeforeground=th.texte, font=th.f(10), bd=0, highlightthickness=0, anchor="w")
+        saisie = dict(bg=th.carte_haute, fg=th.texte, relief="flat", insertbackground=th.texte, font=th.f(10),
+                      highlightthickness=1, highlightbackground=th.bordure, highlightcolor=th.accent)
+
+        def rangee():
+            r = tk.Frame(i, bg=th.carte)
+            r.pack(fill="x", pady=(0, px(4)))
+            return r
+        r = rangee()
+        tk.Radiobutton(r, text="Toutes les", variable=mode, value="tranches", **options).pack(side="left")
+        champ_pas = tk.Entry(r, textvariable=pas, width=4, justify="center", **saisie)
+        champ_pas.pack(side="left", padx=px(4), ipady=px(2))
+        tk.Label(r, text="pages", bg=th.carte, fg=th.texte, font=th.f(10)).pack(side="left")
+        r = rangee()
+        tk.Radiobutton(r, text="Une nouvelle partie commence aux pages", variable=mode, value="avant",
+                       **options).pack(side="left")
+        champ_avant = tk.Entry(r, textvariable=avant, width=12, **saisie)
+        champ_avant.pack(side="left", padx=px(4), ipady=px(2))
+        tk.Label(r, text="ex. 4, 9", bg=th.carte, fg=th.discret, font=th.f(9)).pack(side="left")
+        champ_pas.bind("<Key>", lambda e: mode.set("tranches"))
+        champ_avant.bind("<Key>", lambda e: mode.set("avant"))
+        tk.Radiobutton(rangee(), text="Une page par fichier", variable=mode, value="pages", **options).pack(side="left")
+        par_signet = tk.Radiobutton(rangee(), text="Un fichier par signet (premier niveau, nommé comme lui)",
+                                    variable=mode, value="signets", **options)
+        par_signet.pack(side="left")
+        if sum(1 for e in sommaire if e[0] == 1) < 2:
+            par_signet.configure(state="disabled", text=par_signet.cget("text") + " — pas assez de signets")
+        r = rangee()
+        r.pack_configure(pady=(px(8), px(2)))
+        tk.Label(r, text="Nom des parties :", bg=th.carte, fg=th.texte, font=th.f(10)).pack(side="left")
+        tk.Entry(r, textvariable=base, width=30, **saisie).pack(side="left", fill="x", expand=True, padx=(px(6), 0),
+                                                                ipady=px(3))
+        apercu = tk.Label(i, bg=th.carte_haute, fg=th.texte, font=th.f(9), anchor="w", justify="left",
+                          wraplength=px(480), padx=px(8), pady=px(6))
+        apercu.pack(fill="x", pady=(px(6), px(8)))
+        for texte, valeur in (("Les ouvrir dans Liasse (pour les relire et les renommer, puis « Tout enregistrer »)",
+                               "ouvrir"), ("Les enregistrer tout de suite dans un dossier…", "dossier")):
+            tk.Radiobutton(i, text=texte, variable=destination, value=valeur, **options).pack(fill="x")
+
+        def calcul():
+            m = mode.get()
+            try:
+                if m == "tranches":
+                    parties = E.decoupage(n, m, int(pas.get()))
+                elif m == "avant":
+                    parties = E.decoupage(n, m, E.pages_tapees(avant.get()))
+                else:
+                    parties = E.decoupage(n, m, None, sommaire)
+            except ValueError:
+                return None, None
+            return parties, E.noms_parties(E.nom_de_fichier(base.get()) or document.titre, parties, m, sommaire)
+
+        def maj(*_):
+            parties, noms = calcul()
+            if not parties:
+                apercu.configure(text="Pages non comprises : écrivez par exemple 4, 9 ou 4-6.", fg=th.rouge)
+                return
+            morceaux = [f"   {nm}.pdf   ·   p. {a + 1}" + (f" à {b + 1}" if b > a else "")
+                        for nm, (a, b) in zip(noms, parties)]
+            apercu.configure(fg=th.texte, text=f"→ {len(parties)} fichiers :\n" + "\n".join(morceaux[:6])
+                             + (f"\n   … et {len(morceaux) - 6} autre(s)" if len(morceaux) > 6 else ""))
+        for v in (mode, pas, avant, base):
+            v.trace_add("write", maj)
+        maj()
+
+        def valider():
+            parties, noms = calcul()
+            if not parties or len(parties) < 2:
+                messagebox.showinfo("Fractionner", "Ce découpage ne donne qu’un seul fichier : indiquez où couper.",
+                                    parent=f)
+                return
+            choix = destination.get()
+            f.destroy()
+            self.creer_parties(document, parties, noms, choix)
+        self._boutons_fenetre(f, i, "Fractionner", valider)
+        self._fractionnement = {"fenetre": f, "mode": mode, "pas": pas, "avant": avant, "base": base,
+                                "destination": destination, "valider": valider}  # pour l'autotest
+
+    def creer_parties(self, document, parties, noms, destination="ouvrir"):
+        if destination == "dossier":
+            dossier = filedialog.askdirectory(parent=self, mustexist=False, initialdir=str(self.dossier_de(document)),
+                                              title="Dossier où enregistrer les parties")
+            if not dossier:
+                return []
+            dossier = Path(dossier)
+            dossier.mkdir(parents=True, exist_ok=True)
+            fichiers = []
+            for nom, (a, b) in zip(noms, parties):
+                cible = fichier_libre(dossier, nom)
+                document.extraire(list(range(a, b + 1)), cible)
+                fichiers.append(cible)
+            self.statut(f"✓ « {document.titre}.pdf » fractionné : {len(fichiers)} fichiers dans « {dossier} »")
+            return fichiers
+        import conversion_pdf
+        nouveaux = []
+        for nom, (a, b) in zip(noms, parties):
+            tmp = conversion_pdf.dossier_temporaire() / f"{nom}.pdf"  # un dossier par partie (fermée = effacée)
+            document.extraire(list(range(a, b + 1)), tmp)
+            nouveaux.append(self.ouvrir_nouveau(tmp, nom, self.dossier_de(document), activer=False))
+        self.activer(nouveaux[0], 0)
+        self.statut(f"✓ « {document.titre}.pdf » fractionné en {len(nouveaux)} PDF, ouverts dans la liste — "
+                    "double-cliquez un nom pour le changer, puis « Tout enregistrer ».")
+        return nouveaux
+
+    # ------------------------------------------------------------ commentaires (liste du document affiché)
+
+    def construire_commentaires(self, parent):
+        th = self.th
+        self.cadre_commentaires = cadre = tk.Frame(parent, bg=th.carte)
+        haut = tk.Frame(cadre, bg=th.carte)
+        haut.pack(fill="x", pady=(0, px(4)))
+        self.lib_commentaires = tk.Label(haut, bg=th.carte, fg=th.discret, font=th.f(9), anchor="w")
+        self.lib_commentaires.pack(side="left")
+        b = Bouton(haut, th, "Copier", self.copier_commentaires, "fantome", petit=True, icone="⧉")
+        b.pack(side="right")
+        Infobulle(b, "Copier la liste des commentaires (pour un courriel, un compte rendu…)", th)
+        bas = tk.Frame(cadre, bg=th.carte)
+        bas.pack(side="bottom", fill="x", pady=(px(4), 0))
+        b = Bouton(bas, th, "Note", lambda: self.choisir_outil("note"), "neutre", petit=True, icone="＋")
+        b.pack(side="left")
+        Infobulle(b, "Puis cliquez sur la page, là où poser la note", th)
+        b = Bouton(bas, th, "Surligner", lambda: self.choisir_outil("surligner"), "fantome", petit=True)
+        b.pack(side="left", padx=(px(4), 0))
+        zone = tk.Frame(cadre, bg=th.carte)
+        zone.pack(fill="both", expand=True)
+        t = self.liste_commentaires = tk.Text(zone, width=26, bg=th.carte, fg=th.texte, relief="flat", bd=0,
+                                              highlightthickness=0, wrap="word", cursor="arrow", font=th.f(9),
+                                              padx=px(2))
+        defil = ttk.Scrollbar(zone, command=t.yview)
+        t.configure(yscrollcommand=defil.set)
+        defil.pack(side="right", fill="y")
+        t.pack(side="left", fill="both", expand=True)
+        marge = px(20)
+        t.tag_configure("tete", font=th.f(9, "bold"), spacing1=px(7))
+        t.tag_configure("corps", lmargin1=marge, lmargin2=marge)
+        t.tag_configure("cite", foreground=th.discret, lmargin1=marge, lmargin2=marge)
+        t.tag_configure("meta", foreground=th.discret, font=th.f(8), lmargin1=marge, lmargin2=marge,
+                        spacing3=px(7))
+        t.tag_configure("vide", foreground=th.discret, justify="center", spacing1=px(18))
+        t.tag_configure("choisi", background=th.accent_doux)
+        t.configure(state="disabled")
+        self._commentaire_choisi = None
+
+    def remplir_commentaires(self):
+        th = self.th
+        t = self.liste_commentaires
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        for tag in t.tag_names():
+            if tag.startswith("c") and tag[1:].isdigit():
+                t.tag_delete(tag)
+        self._commentaires = self.pdf.commentaires() if self.pdf is not None else []
+        survol = theme.melange(th.carte, th.texte, 0.06)
+        for k, c in enumerate(self._commentaires):
+            tag = f"c{k}"
+            icone, libelle = TYPES_COMMENTAIRES.get(c["type"], ("•", c["type"]))
+            t.insert("end", f"{icone}  {libelle}  ·  page {c['page'] + 1}\n", ("tete", tag))
+            if c["texte"]:
+                t.insert("end", f"« {c['texte'][:160]}{'…' if len(c['texte']) > 160 else ''} »\n", ("cite", tag))
+            if c["contenu"]:
+                t.insert("end", c["contenu"] + "\n", ("corps", tag))
+            meta = "  ·  ".join(x for x in (c["auteur"], c["date"]) if x)
+            t.insert("end", (meta or " ") + "\n", ("meta", tag))
+            t.tag_bind(tag, "<Button-1>", lambda e, k=k: self.aller_commentaire(k))
+            t.tag_bind(tag, "<Double-Button-1>", lambda e, k=k: (self.modifier_commentaire(k), "break")[1])
+            t.tag_bind(tag, "<Button-2>" if MAC else "<Button-3>", lambda e, k=k: self.menu_commentaire(k, e))
+            t.tag_bind(tag, "<Enter>", lambda e, tag=tag: t.tag_configure(tag, background=survol))
+            t.tag_bind(tag, "<Leave>", lambda e, tag=tag: t.tag_configure(tag, background=""))
+        if not self._commentaires:
+            t.insert("end", ("Aucun commentaire dans ce document.\n\nNotes, surlignages, textes, dessins… "
+                             "apparaissent ici : un clic montre où, un double-clic modifie le texte.")
+                     if self.pdf is not None else "Aucun PDF ouvert.", ("vide",))
+        t.tag_raise("choisi")
+        t.configure(state="disabled")
+        nb = len(self._commentaires)
+        self.lib_commentaires.configure(text=f"{nb} commentaire{'s' if nb > 1 else ''}" if nb else "")
+        self._commentaire_choisi = None
+
+    def aller_commentaire(self, k):
+        if not 0 <= k < len(self._commentaires):
+            return
+        c = self._commentaires[k]
+        t = self.liste_commentaires
+        t.tag_remove("choisi", "1.0", "end")
+        plages = t.tag_ranges(f"c{k}")
+        if plages:
+            t.tag_add("choisi", plages[0], plages[-1])
+        self._commentaire_choisi = k
+        self.montrer(c["page"], c["rect"].y0)
+        self.reperer(c["page"], c["rect"])
+        self.statut(f"{TYPES_COMMENTAIRES.get(c['type'], ('', c['type']))[1]}, page {c['page'] + 1} — double-clic "
+                    "dans la liste pour modifier son texte, clic droit pour le supprimer.")
+
+    def reperer(self, n, rect):
+        """Encadre un instant un endroit de la page (commentaire choisi dans la liste)."""
+        if n >= len(self.positions):
+            return
+        y0, _, x0, e = self.positions[n]
+        self.toile.delete("repere")
+        self.toile.create_rectangle(x0 + rect.x0 * e - 4, y0 + rect.y0 * e - 4, x0 + rect.x1 * e + 4,
+                                    y0 + rect.y1 * e + 4, outline=self.th.accent, width=3, tags="repere")
+        self.after(1600, lambda: self.toile.delete("repere"))
+
+    def modifier_commentaire(self, k):
+        if not 0 <= k < len(self._commentaires):
+            return
+        c = self._commentaires[k]
+        texte = self.demander_texte("Commentaire", f"{TYPES_COMMENTAIRES.get(c['type'], ('', c['type']))[1]}, "
+                                                   f"page {c['page'] + 1} — texte du commentaire :", c["contenu"])
+        if texte is not None and texte != c["contenu"]:
+            self.pdf.modifier_annotation(c["page"], c["xref"], texte)
+            self.apres_modification(page=c["page"], message="✓ Commentaire modifié")
+
+    def supprimer_commentaire(self, k):
+        if not 0 <= k < len(self._commentaires):
+            return
+        c = self._commentaires[k]
+        self.pdf.supprimer_annotation(c["page"], c["xref"])
+        self.apres_modification(page=c["page"], message=f"Commentaire supprimé — {CMD}Z pour annuler")
+
+    def menu_commentaire(self, k, e):
+        if not 0 <= k < len(self._commentaires):
+            return
+        c = self._commentaires[k]
+        m = self._menu()
+        m.add_command(label="Montrer dans la page", command=lambda: self.aller_commentaire(k))
+        m.add_command(label="Modifier le texte…", command=lambda: self.modifier_commentaire(k))
+        texte = c["contenu"] or c["texte"]
+        if texte:
+            m.add_command(label="Copier le texte", command=lambda: (self.clipboard_clear(), self.clipboard_append(texte)))
+        m.add_separator()
+        m.add_command(label="Supprimer", command=lambda: self.supprimer_commentaire(k))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def copier_commentaires(self):
+        if not self._commentaires:
+            self.statut("Aucun commentaire à copier.")
+            return
+        lignes = [f"Commentaires — {self.pdf.titre}.pdf", ""]
+        for c in self._commentaires:
+            entete = f"Page {c['page'] + 1} — {TYPES_COMMENTAIRES.get(c['type'], ('', c['type']))[1]}"
+            meta = ", ".join(x for x in (c["auteur"], c["date"]) if x)
+            lignes.append(entete + (f" ({meta})" if meta else ""))
+            if c["texte"]:
+                lignes.append(f"  « {c['texte']} »")
+            if c["contenu"]:
+                lignes += ["  " + l for l in c["contenu"].splitlines()]
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(lignes))
+        self.statut(f"✓ {len(self._commentaires)} commentaire(s) copié(s) — à coller dans un courriel ou un document.")
 
     # ------------------------------------------------------------ signets (sommaire)
 
@@ -1902,6 +2481,7 @@ class LecteurPDF(tk.Frame):
     # ------------------------------------------------------------ outils (souris sur la page)
 
     def choisir_outil(self, outil):
+        self.valider_sur_place()
         self.outil = outil
         self.edition.set(outil == "texte")
         self._peindre_palette()
@@ -2011,6 +2591,8 @@ class LecteurPDF(tk.Frame):
 
     def clic(self, e):
         self.geste = None
+        if self._sur_place is not None:  # clic à côté du texte en cours de modification : il est validé
+            self.valider_sur_place()
         self.toile.focus_set()
         if self.pdf is None:
             return self.choisir()
@@ -2021,7 +2603,7 @@ class LecteurPDF(tk.Frame):
             cible = self.bloc_sous(cx, cy, bool(e.state & 0x0001))
             if isinstance(cible, tuple):
                 return self.lire_scan(cible[1])
-            if cible is not None:  # clic : modifier ; glisser : déplacer (décidé au relâchement)
+            if cible is not None:  # clic : modifier sur place ; glisser : déplacer (décidé au relâchement)
                 self.geste = {"genre": "bloc", "bloc": cible, "x": cx, "y": cy, "bouge": False}
             return
         if point is None:
@@ -2177,7 +2759,7 @@ class LecteurPDF(tk.Frame):
         if genre == "bloc":
             b = g["bloc"]
             if not g["bouge"]:
-                return self.modifier_bloc(b)
+                return self.editer_sur_place(b, (g["x"], g["y"]))
             ech = self.positions[b.page][3]
             self.statut("Déplacement du bloc…")
             self.update_idletasks()
@@ -2765,6 +3347,135 @@ class LecteurPDF(tk.Frame):
             etat["minuterie"] = self.after(450, lancer)
         valeur.trace_add("write", changement)
         self._apercu_etat = etat  # pour l'autotest
+
+    def editer_sur_place(self, bloc, point=None):
+        """Clic sur un bloc (outil « Modifier le texte ») : un champ posé sur le texte, à sa taille ; on écrit
+        directement dans la page. Clic à côté ou Ctrl+Entrée : appliqué ; Échap : rien ne change."""
+        self.valider_sur_place()
+        champ = tk.Text(self.toile, bg="#ffffff", fg="#111111", relief="flat", bd=0, wrap="none", undo=True,
+                        insertbackground=self.th.accent, insertwidth=2, highlightthickness=2,
+                        highlightbackground=self.th.accent, highlightcolor=self.th.accent, padx=2, pady=0,
+                        selectbackground=theme.melange("#ffffff", self.th.accent, 0.3), selectforeground="#111111")
+        champ.insert("1.0", bloc.texte)
+        champ.edit_reset()
+        self._sur_place = {"bloc": bloc, "champ": champ, "document": self.pdf, "polices": {}}
+        for seq in ("<Control-Return>", "<Control-KP_Enter>") + (("<Command-Return>",) if MAC else ()):
+            champ.bind(seq, lambda e: (self.valider_sur_place(), "break")[1])
+        champ.bind("<Escape>", lambda e: (self.annuler_sur_place(), "break")[1])
+        champ.bind("<KeyRelease>", lambda e: self.placer_sur_place(redessiner=False), add=True)
+
+        def perte(_e=None):  # clic dans une autre partie de la fenêtre : le texte tapé est appliqué
+            def verifier():
+                sp = self._sur_place
+                focus = self._focus()
+                if sp is not None and sp["champ"] is champ and focus is not None and focus is not champ:
+                    self.valider_sur_place()
+            self.after(200, verifier)
+        champ.bind("<FocusOut>", perte)
+        self.toile.delete("survol")
+        self.survol = None
+        if bloc.page < len(self.positions):  # le bloc entier à l'écran
+            y0, _, _, e = self.positions[bloc.page]
+            haut, bas = self.toile.canvasy(0), self.toile.canvasy(self.toile.winfo_height())
+            if y0 + bloc.rect.y0 * e < haut + px(10) or y0 + bloc.rect.y1 * e > bas - px(30):
+                self.montrer(bloc.page, bloc.rect.y0)
+                point = None
+        self.placer_sur_place()
+        champ.focus_set()
+        champ.mark_set("insert", "end-1c")
+        if point is not None:
+            try:
+                champ.update_idletasks()
+                x, y = point
+                champ.mark_set("insert", f"@{int(x - champ.winfo_x())},{int(y - champ.winfo_y())}")
+            except tk.TclError:
+                pass
+        self.statut(f"Écrivez directement dans la page — clic à côté ou {CMD}Entrée pour valider, Échap pour "
+                    "annuler. Entrée = nouvelle ligne.")
+
+    def _police_sur_place(self, bloc, taille_px):
+        import tkinter.font as tkfont
+        sp = self._sur_place
+        cle = round(taille_px)
+        if cle not in sp["polices"]:
+            nom = (bloc.lignes[0][0].police or "").lower() if bloc.lignes and bloc.lignes[0] else ""
+            if any(k in nom for k in ("courier", "mono", "consol")):
+                famille = "Courier New" if sys.platform == "win32" else "Courier"
+            elif any(k in nom for k in ("times", "serif", "roman", "georgia", "garamond", "cambria", "book")) \
+                    and "sans" not in nom:
+                famille = "Times New Roman" if sys.platform == "win32" else "Times"
+            else:
+                famille = "Arial" if sys.platform == "win32" else "Helvetica"
+            sp["polices"][cle] = tkfont.Font(family=famille, size=-max(6, cle),
+                                             weight="bold" if "bold" in nom or "gras" in nom else "normal")
+        return sp["polices"][cle]
+
+    def placer_sur_place(self, redessiner=True):
+        """Pose (ou repose, après défilement, zoom, saisie) le champ de modification sur son bloc."""
+        sp = self._sur_place
+        if sp is None:
+            return
+        b, champ = sp["bloc"], sp["champ"]
+        if sp["document"] is not self.pdf or b.page >= len(self.positions):
+            return self.annuler_sur_place()
+        y0, _, x0, e = self.positions[b.page]
+        r = b.rect
+        n = max(1, len(b.lignes))
+        premiere = b.rect_ligne(0)
+        taille = max(4.0, (getattr(b.lignes[0][0], "taille", 0) or (premiere.y1 - premiere.y0) * 0.8)) * e
+        police = self._police_sur_place(b, taille)
+        interligne = ((b.rect_ligne(n - 1).y0 - premiere.y0) / (n - 1) * e) if n > 1 else police.metrics("linespace")
+        ecart = max(0, round(interligne - police.metrics("linespace")))
+        lignes = champ.get("1.0", "end-1c").split("\n")
+        largeur = max((r.x1 - r.x0) * e, max(police.measure(l) for l in lignes) + px(14)) + 8
+        hauteur = len(lignes) * (police.metrics("linespace") + ecart) + 6
+        champ.configure(font=police, spacing3=ecart)
+        self.toile.delete("sur_place")
+        self.toile.create_window(x0 + r.x0 * e - 4, y0 + premiere.y0 * e - 3, window=champ, anchor="nw",
+                                 width=largeur, height=hauteur, tags="sur_place")
+
+    def valider_sur_place(self):
+        sp, self._sur_place = self._sur_place, None
+        if sp is None:
+            return
+        b = sp["bloc"]
+        nouveau = sp["champ"].get("1.0", "end-1c")
+        try:
+            sp["champ"].destroy()
+        except tk.TclError:
+            pass
+        self.toile.delete("sur_place")
+        try:
+            self.toile.focus_set()
+        except tk.TclError:
+            pass
+        if nouveau == b.texte or sp["document"] is not self.pdf:
+            self.statut("Texte inchangé.")
+            return
+        if b.scan:
+            self.statut("Modification du scan : lecture des lettres de la page…")
+            self.update_idletasks()
+        try:
+            if len(b.lignes) == 1 and len(b.lignes[0]) == 1 and "\n" not in nouveau:
+                explication = self.pdf.remplacer(b.lignes[0][0], nouveau)
+            else:
+                explication = self.pdf.remplacer_bloc(b, nouveau)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Lecteur PDF", f"Modification impossible : {e}", parent=self)
+            self.dessiner()
+            return
+        self.apres_modification(page=b.page, message=f"✓ Texte modifié — {explication} ({CMD}Z pour annuler)")
+
+    def annuler_sur_place(self):
+        sp, self._sur_place = self._sur_place, None
+        if sp is None:
+            return
+        try:
+            sp["champ"].destroy()
+        except tk.TclError:
+            pass
+        self.toile.delete("sur_place")
+        self.statut("Modification abandonnée.")
 
     def modifier_bloc(self, bloc):
         """Clic sur un bloc : une ligne d'un seul morceau garde la fenêtre avec aperçu ; sinon tout le bloc."""

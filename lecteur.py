@@ -292,7 +292,9 @@ class Espace(tk.Frame):
         for i, analyse in enumerate(self.session.analyses):
             n = sum(1 for b in self.session.bandes if b.doc == i and b.actif)
             actif = i == self.doc
-            b = Bouton(self.liste_docs, th, self._court(analyse.source.name, 22), lambda i=i: self.ouvrir(i),
+            nom = self.app.noms_export().get(analyse.source.resolve())
+            nom = nom + ".pdf" if nom else analyse.source.name
+            b = Bouton(self.liste_docs, th, self._court(nom, 22), lambda i=i: self.ouvrir(i),
                        "doux" if actif else "fantome", petit=True, largeur=180)
             b.pack(fill="x", pady=px(2))
             genre = "" if analyse.genre == "PDF" else f"{analyse.genre} · "
@@ -775,6 +777,7 @@ class Espace(tk.Frame):
         except OSError:
             pass
         self.statut("Export en cours…")
+        self.session.noms = self.app.noms_export()  # documents renommés dans Liasse : l'export garde leur nom
         self.app.travaux.put(("exporter_relecture", self.session, {"dossier": dossier}))
 
     def export_termine(self, produits):

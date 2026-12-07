@@ -447,7 +447,9 @@ class Session:
         anon = self.anon
         produits = []
         lignes_table = self.table()
+        originaux = {Path(a.source).resolve() for a in self.analyses}
         for doc, analyse in enumerate(self.analyses):
+            analyse.nom_export = (getattr(self, "noms", None) or {}).get(Path(analyse.source).resolve())
             anon.stats, anon.utilisees = {}, set()
             if analyse.genre == "Image":
                 produits.append(self._exporter_image(doc, analyse, anonymiser_nom, journal))
@@ -461,7 +463,10 @@ class Session:
                     bandes.setdefault(b.page, []).append((b.x0, b.y0, b.x1, b.y1, b.etiquette, b.valeur))
             dossier = self._dossier(analyse.chemin)
             dossier.mkdir(parents=True, exist_ok=True)
-            sortie = dossier / f"{analyse.chemin.stem}_caviarde.pdf"
+            nom = analyse.nom_export  # renommé dans Liasse : le fichier anonymisé porte exactement ce nom
+            sortie = dossier / (f"{nom}.pdf" if nom else f"{analyse.chemin.stem}_caviarde.pdf")
+            if nom and sortie.resolve() in originaux:  # export dans le dossier des originaux : rien n'est écrasé
+                sortie = dossier / f"{nom}_caviarde.pdf"
             # Copie fraîche du document : l'original ouvert pour la relecture n'est jamais modifié
             pymupdf, src = A.ouvrir_pdf(analyse.chemin, reparer=analyse.secours)
             copie = A.AnalysePDF(analyse.chemin, pymupdf, src, analyse.secours)
@@ -474,7 +479,7 @@ class Session:
                 copie.fermer()
             produit = anon.fichier_produit or sortie
             if anonymiser_nom:
-                produit = A.renommer_produit(analyse.chemin, produit, anon)
+                produit = A.renommer_produit(Path(sortie.stem + ".pdf") if nom else analyse.chemin, produit, anon)
             positions = [[p, round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2), v]
                          for p, liste in sorted(bandes.items()) for x0, y0, x1, y1, _e, v in liste if v]
             A.ecrire_cle(A.chemin_cle(analyse.chemin, dossier), anon,
@@ -498,11 +503,18 @@ class Session:
             elif ici and not all(b.actif for b in ici):
                 partielles.append(ligne["code"])
         anon.forces, anon.exclus = forces, exclus
+        nom = getattr(analyse, "nom_export", None)
         try:
             produit, n, _ = A.traiter_fichier(analyse.source, anon, dossier_sortie=self._dossier(analyse.source),
-                                              cle=False, anonymiser_nom=anonymiser_nom)
+                                              cle=False, anonymiser_nom=anonymiser_nom and not nom)
         finally:
             anon.forces, anon.exclus = [], set()
+        if nom:  # renommé dans Liasse : le document anonymisé porte ce nom (avec son extension)
+            cible = produit.with_name(nom + produit.suffix)
+            if cible.resolve() == Path(analyse.source).resolve():
+                cible = produit.with_name(f"{nom}_anonymise{produit.suffix}")
+            produit.replace(cible)
+            produit = A.renommer_produit(cible, cible, anon) if anonymiser_nom else cible
         A.ecrire_cle(A.chemin_cle(analyse.source, produit.parent), anon)
         journal(f"✓ {analyse.source.name} → {produit.name} ({n} éléments masqués)")
         if partielles:
@@ -517,7 +529,10 @@ class Session:
         source = analyse.source
         dossier = self._dossier(source)
         dossier.mkdir(parents=True, exist_ok=True)
-        sortie = dossier / f"{source.stem}_caviarde{source.suffix}"
+        nom = getattr(analyse, "nom_export", None)
+        sortie = dossier / (f"{nom}{source.suffix}" if nom else f"{source.stem}_caviarde{source.suffix}")
+        if sortie.resolve() == Path(source).resolve():
+            sortie = dossier / f"{nom}_caviarde{source.suffix}"
         pages, n, positions = [], 0, []
         with Image.open(source) as img:
             for i, cadre in enumerate(ImageSequence.Iterator(img)):
@@ -536,7 +551,8 @@ class Session:
             pages[0].save(sortie, save_all=True, append_images=pages[1:])
         else:
             pages[0].save(sortie)
-        produit = A.renommer_produit(source, sortie, anon) if anonymiser_nom else sortie
+        produit = A.renommer_produit(Path(sortie.stem + source.suffix) if nom else source, sortie, anon) \
+            if anonymiser_nom else sortie
         A.ecrire_cle(A.chemin_cle(source, dossier), anon, {produit.name: {"pages": len(pages), "bandes": positions}})
         journal(f"✓ {source.name} → {produit.name} ({n} éléments masqués)")
         return produit

@@ -36,22 +36,40 @@ TYPES_FICHIERS = [("Documents pris en charge", "*.pdf *.docx *.doc *.xlsx *.xlsm
                   ("Tous les fichiers", "*.*")]
 
 
-class ElementRail(tk.Label):
-    """Commande de la colonne de gauche : texte cliquable, grisé quand elle n'est pas disponible."""
+class ElementRail(tk.Frame):
+    """Commande de la colonne de gauche : icône et texte cliquables, grisés quand elle n'est pas disponible."""
 
-    def __init__(self, parent, th, texte, commande, fond):
+    def __init__(self, parent, th, icone, texte, commande, fond, aide=None):
         import inspect
         self.th, self.commande, self.fond, self.actif = th, commande, fond, True
-        super().__init__(parent, text=texte, bg=fond, fg=th.texte, font=th.f(10), anchor="w", cursor="hand2",
-                         padx=px(8), pady=px(3))
-        survol = theme.melange(fond, th.texte, 0.08)
-        self.bind("<Enter>", lambda e=None: self.actif and self.configure(bg=survol))
-        self.bind("<Leave>", lambda e=None: self.configure(bg=self.fond))
-        self.bind("<Button-1>", self.lancer)
+        super().__init__(parent, bg=fond, cursor="hand2")
+        self.icone = tk.Label(self, text=icone, bg=fond, fg=th.accent, font=th.f(10), width=2, anchor="center")
+        self.icone.pack(side="left", padx=(px(4), px(4)), pady=px(3))
+        self.texte = tk.Label(self, text=texte, bg=fond, fg=th.texte, font=th.f(10), anchor="w")
+        self.texte.pack(side="left", fill="x", expand=True, pady=px(3))
+        self.survol = theme.melange(fond, th.texte, 0.07)
+        for w in (self, self.icone, self.texte):
+            w.bind("<Enter>", self._entrer)
+            w.bind("<Leave>", self._sortir)
+            w.bind("<Button-1>", self.lancer)
+        if aide:
+            from lecteur_pdf import Infobulle
+            Infobulle(self.texte, aide, th)
         try:  # une commande à un paramètre reçoit l'élément (menu ouvert juste dessous)
             self.avec_widget = len(inspect.signature(commande).parameters) == 1
         except (TypeError, ValueError):
             self.avec_widget = False
+
+    def _peindre(self, fond):
+        for w in (self, self.icone, self.texte):
+            w.configure(bg=fond)
+
+    def _entrer(self, _e=None):
+        if self.actif:
+            self._peindre(self.survol)
+
+    def _sortir(self, _e=None):
+        self._peindre(self.fond)
 
     def lancer(self, evenement=None):
         if not self.actif:
@@ -64,50 +82,72 @@ class ElementRail(tk.Label):
 
     def activer(self, actif=True):
         self.actif = actif
-        self.configure(fg=self.th.texte if actif else self.th.discret, cursor="hand2" if actif else "arrow")
+        self.texte.configure(fg=self.th.texte if actif else self.th.discret)
+        self.icone.configure(fg=self.th.accent if actif else self.th.discret)
+        for w in (self, self.icone, self.texte):
+            w.configure(cursor="hand2" if actif else "arrow")
 
 
 class RailFonctions(tk.Frame):
-    """Colonne de gauche : toutes les commandes, rangées en groupes dépliables (Fichier, Pages, Document,
-    Anonymiser). Déplier « Anonymiser » affiche en plus les bandes proposées et la table de correspondance des
-    documents ouverts ; le replier revient à la lecture."""
+    """Colonne de gauche : toutes les commandes, rangées en groupes dépliables (Fichier, Organiser, Pages,
+    Commentaires, Document, Anonymiser). Déplier « Anonymiser » affiche en plus les bandes proposées et la table
+    de correspondance des documents ouverts ; le replier revient à la lecture."""
+
+    ICONES = {"Fichier": "📄", "Organiser": "⧉", "Pages": "▤", "Commentaires": "💬", "Document": "⚙",
+              "Anonymiser": "🕶"}
 
     def __init__(self, parent, app):
         self.app, self.th = app, app.th
         fond = self.fond = parent["bg"]
         super().__init__(parent, bg=fond)
         self.groupes, self.elements = {}, {}
-        replies = app.reglages.setdefault("rail_replies", ["Document"])
+        replies = app.reglages.setdefault("rail_replies", ["Document", "Pages"])
         L = app.action_lecteur
         groupes = [
-            ("Fichier", [("Ouvrir…", lambda: L("choisir", rester=True)),
-                         ("Récents  ▾", lambda w: L("menu_recents", w, rester=True)),
-                         ("Enregistrer", lambda: L("enregistrer", rester=True)),
-                         ("Enregistrer sous…", lambda: L("enregistrer_sous", rester=True)),
-                         ("Imprimer…", lambda: L("imprimer", rester=True)),
-                         ("Fermer le document", lambda: L("fermer_document", rester=True)),
-                         ("Tout fermer", app.tout_fermer)]),
-            ("Pages", [("↺  Pivoter à gauche", lambda: L("action_page", "gauche")),
-                       ("↻  Pivoter à droite", lambda: L("action_page", "pivoter")),
-                       ("Supprimer la page", lambda: L("action_page", "supprimer")),
-                       ("Page blanche après", lambda: L("action_page", "blanche")),
-                       ("Extraire des pages…", lambda: L("extraire")),
-                       ("Insérer un PDF…", lambda: L("ajouter_pdf"))]),
-            ("Document", [("OCR : rendre cherchable", lambda: L("rendre_cherchable")),
-                          ("Ajouter un signet", lambda: L("ajouter_signet")),
-                          ("Propriétés…", lambda: L("fenetre_proprietes")),
-                          ("Réduire la taille…", lambda: L("reduire")),
-                          ("Protéger par mot de passe…", lambda: L("proteger")),
-                          ("Exporter en images  ▾", self.menu_images),
-                          ("★  Lecteur PDF par défaut", lambda: L("devenir_lecteur_par_defaut")),
-                          ("Raccourcis clavier", lambda: L("aide_raccourcis"))]),
-            ("Anonymiser", [("Exporter les documents…", app.exporter_anonymises),
-                            ("Options de détection…", app.ouvrir_options),
-                            ("Copier les résultats", app.copier_resultats),
-                            ("Dossier des résultats", app.ouvrir_dossier),
-                            ("Voir les résultats ici", app.resultats_dans_lecteur),
-                            ("Remettre les vrais noms…", app.choisir_remise),
-                            ("Revenir à la lecture", lambda: app.afficher_onglet("pdf"))]),
+            ("Fichier", [("📂", "Ouvrir…", lambda: L("choisir", rester=True)),
+                         ("🕘", "Récents  ▾", lambda w: L("menu_recents", w, rester=True)),
+                         ("💾", "Enregistrer", lambda: L("enregistrer", rester=True)),
+                         ("⤓", "Enregistrer sous…", lambda: L("enregistrer_sous", rester=True)),
+                         ("⇊", "Tout enregistrer…", lambda: L("enregistrer_tout", rester=True),
+                          "Enregistre tous les documents modifiés ; les nouveaux PDF vont, sous leur nom, dans un "
+                          "dossier choisi une fois"),
+                         ("✎", "Renommer…", lambda: L("renommer", rester=True),
+                          "Renomme le document affiché (aussi : double-clic sur son nom, à droite) ; l’export "
+                          "anonymisé garde ce nom"),
+                         ("🖨", "Imprimer…", lambda: L("imprimer", rester=True)),
+                         ("✕", "Fermer le document", lambda: L("fermer_document", rester=True)),
+                         ("✖", "Tout fermer", app.tout_fermer)]),
+            ("Organiser", [("⧉", "Combiner des PDF…", lambda: L("combiner", rester=True),
+                            "Réunit plusieurs PDF en un seul, dans l’ordre choisi"),
+                           ("✂", "Fractionner le PDF…", lambda: L("fractionner_pdf", rester=True),
+                            "Découpe le PDF en plusieurs fichiers : toutes les N pages, aux pages choisies, page par "
+                            "page ou par signet"),
+                           ("⇱", "Extraire des pages…", lambda: L("extraire")),
+                           ("＋", "Insérer un PDF…", lambda: L("ajouter_pdf"))]),
+            ("Pages", [("↺", "Pivoter à gauche", lambda: L("action_page", "gauche")),
+                       ("↻", "Pivoter à droite", lambda: L("action_page", "pivoter")),
+                       ("▢", "Page blanche après", lambda: L("action_page", "blanche")),
+                       ("🗑", "Supprimer la page", lambda: L("action_page", "supprimer"))]),
+            ("Commentaires", [("☰", "Liste des commentaires", lambda: L("choisir_panneau", "commentaires")),
+                              ("💬", "Ajouter une note", lambda: L("choisir_outil", "note")),
+                              ("🖍", "Surligner", lambda: L("choisir_outil", "surligner")),
+                              ("📋", "Copier les commentaires", lambda: L("copier_commentaires"))]),
+            ("Document", [("⌕", "OCR : rendre cherchable", lambda: L("rendre_cherchable")),
+                          ("🔖", "Ajouter un signet", lambda: L("ajouter_signet")),
+                          ("ⓘ", "Propriétés…", lambda: L("fenetre_proprietes")),
+                          ("⇲", "Réduire la taille…", lambda: L("reduire")),
+                          ("🔒", "Protéger par mot de passe…", lambda: L("proteger")),
+                          ("🖼", "Exporter en images  ▾", self.menu_images),
+                          ("★", "Lecteur PDF par défaut", lambda: L("devenir_lecteur_par_defaut")),
+                          ("⌨", "Raccourcis clavier", lambda: L("aide_raccourcis"))]),
+            ("Anonymiser", [("⤴", "Exporter les documents…", app.exporter_anonymises,
+                             "Un document anonymisé par document ouvert ; un document renommé garde son nom"),
+                            ("⚙", "Options de détection…", app.ouvrir_options),
+                            ("📋", "Copier les résultats", app.copier_resultats),
+                            ("📁", "Dossier des résultats", app.ouvrir_dossier),
+                            ("👁", "Voir les résultats ici", app.resultats_dans_lecteur),
+                            ("↺", "Remettre les vrais noms…", app.choisir_remise),
+                            ("←", "Revenir à la lecture", lambda: app.afficher_onglet("pdf"))]),
         ]
         for nom, actions in groupes:
             replie = (app.onglet_actif != "anonymiser") if nom == "Anonymiser" else nom in replies
@@ -118,28 +158,43 @@ class RailFonctions(tk.Frame):
     def groupe(self, nom, actions, replie):
         th = self.th
         cadre = tk.Frame(self, bg=self.fond)
-        cadre.pack(fill="x", padx=(px(10), px(8)), pady=(0, px(2)))
+        cadre.pack(fill="x", padx=(px(8), px(6)), pady=(0, px(1)))
         anonymiser = nom == "Anonymiser"
-        if anonymiser:  # la fonction qui ajoute la table de correspondance : un peu à part
-            tk.Frame(cadre, bg=th.bordure, height=1).pack(fill="x", pady=(px(6), px(4)))
-        entete = tk.Label(cadre, bg=self.fond, fg=th.discret, font=th.f(10 if anonymiser else 9, "bold"),
-                          anchor="w", cursor="hand2", padx=px(2), pady=px(3))
+        tk.Frame(cadre, bg=th.bordure if anonymiser else theme.melange(self.fond, th.bordure, 0.5),
+                 height=1).pack(fill="x", pady=(px(6) if anonymiser else px(2), px(2)))
+        entete = tk.Frame(cadre, bg=self.fond, cursor="hand2")
         entete.pack(fill="x")
+        icone = tk.Label(entete, text=self.ICONES.get(nom, ""), bg=self.fond, fg=th.discret, font=th.f(10),
+                         width=2, anchor="center")
+        icone.pack(side="left", padx=(px(4), px(4)), pady=px(4))
+        titre = tk.Label(entete, text=nom.upper(), bg=self.fond, fg=th.discret, font=th.f(8, "bold"), anchor="w")
+        titre.pack(side="left", fill="x", expand=True)
+        fleche = tk.Label(entete, bg=self.fond, fg=th.discret, font=th.f(9), anchor="e")
+        fleche.pack(side="right", padx=(0, px(4)))
+        survol = theme.melange(self.fond, th.texte, 0.05)
+        parties = (entete, icone, titre, fleche)
+        for w in parties:
+            w.bind("<Button-1>", lambda e=None: self.basculer(nom))
+            w.bind("<Enter>", lambda e=None: [x.configure(bg=survol) for x in parties])
+            w.bind("<Leave>", lambda e=None: [x.configure(bg=self.fond) for x in parties])
         corps = tk.Frame(cadre, bg=self.fond)
-        for texte, commande in actions:
-            e = ElementRail(corps, th, texte, commande, self.fond)
-            e.pack(fill="x", padx=(px(6), 0))
+        for icone_element, texte, commande, *aide in actions:
+            e = ElementRail(corps, th, icone_element, texte, commande, self.fond, aide[0] if aide else None)
+            e.pack(fill="x", padx=(px(4), 0))
             self.elements[texte] = e
         self.groupes[nom] = (entete, corps)
+        self._entetes = getattr(self, "_entetes", {})
+        self._entetes[nom] = (icone, titre, fleche)
         self.montrer(nom, not replie)
-        entete.bind("<Button-1>", lambda e=None: self.basculer(nom))
 
     def montrer(self, nom, ouvert):
         entete, corps = self.groupes[nom]
-        icone = "🕶  " if nom == "Anonymiser" else ""
-        entete.configure(text=("▾  " if ouvert else "▸  ") + icone + nom)
-        if nom == "Anonymiser":
-            entete.configure(fg=self.th.accent if ouvert else self.th.texte)
+        icone, titre, fleche = self._entetes[nom]
+        fleche.configure(text="⌄" if ouvert else "›")
+        couleur = (self.th.accent if ouvert else self.th.texte) if nom == "Anonymiser" else \
+            (self.th.texte if ouvert else self.th.discret)
+        for w in (icone, titre, fleche):
+            w.configure(fg=couleur)
         if ouvert and not corps.winfo_ismapped():
             corps.pack(fill="x", pady=(0, px(4)))
         elif not ouvert:
@@ -1137,6 +1192,30 @@ class Application:
         for d in list(self.documents_pdf):
             self.lecteur_pdf.fermer_document(d)
         self.envoyes.clear()
+
+    def document_renomme(self, ancien, nouveau):
+        """Fichier d'un document renommé (ou nouveau PDF enregistré) : l'anonymisation suit le nouveau chemin."""
+        ancien, nouveau = Path(ancien).resolve(), Path(nouveau)
+        if ancien in self.envoyes:
+            self.envoyes.discard(ancien)
+            self.envoyes.add(nouveau.resolve())
+        if self.session is None:
+            return
+        for a in self.session.analyses:
+            if Path(a.source).resolve() == ancien:
+                a.source = nouveau
+            if Path(getattr(a, "chemin", a.source)).resolve() == ancien:
+                a.chemin = nouveau
+        if self.espace is not None:
+            self.espace.remplir_docs()
+
+    def noms_export(self):
+        """Nom choisi dans Liasse pour chaque fichier analysé : l'export anonymisé le reprend."""
+        noms = {}
+        for d in self.documents_pdf:
+            if getattr(d, "nom", None):
+                noms[self.a_analyser(d)] = d.nom
+        return noms
 
     def exporter_anonymises(self):
         self.afficher_onglet("anonymiser")

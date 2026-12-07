@@ -1,3 +1,3 @@
 """Numéro de version de l'Anonymiseur (affiché dans la fenêtre et utilisé par la fabrication)."""
-VERSION = "07/12/2026 - v38"
+VERSION = "07/12/2026 - v39"
 NUMERO = VERSION.rsplit(" - ", 1)[-1]  # « v20 »

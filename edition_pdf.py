@@ -269,6 +269,67 @@ class DocumentPDF:
     def __len__(self):
         return len(self.doc)
 
+    @property
+    def titre(self):
+        """Nom montré et proposé à l'enregistrement et à l'export : celui choisi dans Liasse, sinon le nom du
+        fichier (d'origine pour un document converti)."""
+        nom = getattr(self, "nom", None)
+        if nom:
+            return nom
+        origine = getattr(self, "converti_depuis", None)
+        return Path(origine or self.chemin).stem
+
+    def renommer_fichier(self, nouveau):
+        """Renomme le fichier ouvert sur le disque ; le document reste ouvert, modifications et annulations
+        comprises. FileExistsError si un autre fichier porte déjà ce nom."""
+        nouveau = Path(nouveau)
+        if nouveau.exists() and not os.path.samefile(nouveau, self.chemin):
+            raise FileExistsError(f"« {nouveau.name} » existe déjà dans ce dossier")
+        if str(nouveau) == str(self.chemin):
+            return self.chemin
+        octets = self.doc.tobytes(garbage=0)  # le fichier est libéré (Windows refuse de renommer un fichier ouvert)
+        self.doc.close()
+        try:
+            os.replace(self.chemin, nouveau)
+            self.chemin = nouveau
+        finally:
+            self.doc = pymupdf.open("pdf", octets)
+            if self.doc.needs_pass and self.mot_de_passe:
+                self.doc.authenticate(self.mot_de_passe)
+            self.oublier()
+        return nouveau
+
+    @staticmethod
+    def _texte_marque(page, annotation):
+        """Mots couverts par un surlignage (soulignement, barré) : ceux dont le centre est dans un de ses quads."""
+        v = annotation.vertices or []
+        zones = [pymupdf.Quad(v[k:k + 4]).rect for k in range(0, len(v) - 3, 4)] or [annotation.rect]
+        mots = []
+        for m in page.get_text("words", sort=True):
+            cx, cy = (m[0] + m[2]) / 2, (m[1] + m[3]) / 2
+            if any(z.x0 - 1 <= cx <= z.x1 + 1 and z.y0 - 1 <= cy <= z.y1 + 1 for z in zones):
+                mots.append(m[4])
+        return " ".join(mots)
+
+    def commentaires(self):
+        """Tous les commentaires du document, dans l'ordre des pages : [{page, xref, type, rect, contenu, auteur,
+        date, texte}] ; « texte » = le texte marqué (surlignage, soulignement, barré)."""
+        liste = []
+        for page in self.doc:
+            for a in page.annots() or []:
+                genre = a.type[1]
+                if genre in ("Link", "Widget", "Popup"):
+                    continue
+                info = a.info or {}
+                texte = ""
+                if genre in ("Highlight", "Underline", "StrikeOut", "Squiggly"):
+                    texte = self._texte_marque(page, a)
+                liste.append({"page": page.number, "xref": a.xref, "type": genre, "rect": pymupdf.Rect(a.rect),
+                              "contenu": info.get("content", "") or "", "auteur": info.get("title", "") or "",
+                              "date": date_pdf(info.get("modDate") or info.get("creationDate") or ""),
+                              "sujet": info.get("subject", "") or "", "texte": texte})
+        return liste
+
     def fermer(self):
         self.doc.close()
 
@@ -1353,6 +1414,97 @@ MODIFICATIONS = ("remplacer", "remplacer_bloc", "deplacer_bloc", "pivoter", "sup
                  "supprimer_annotation", "rendre_cherchable", "marquer_texte", "marquer_selection", "ajouter_dessin", "ajouter_forme",
                  "ajouter_tampon", "ajouter_image", "deplacer_annotation", "redimensionner_annotation",
                  "ajouter_signet", "renommer_signet", "supprimer_signet", "changer_proprietes")
+
+
+def date_pdf(valeur):
+    """« D:20261207143000+01'00' » -> « 07/12/2026 14:30 » (texte vide si illisible)."""
+    m = re.match(r"D?:?(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?", valeur or "")
+    if not m:
+        return ""
+    a, mo, j, h, mi = m.groups()
+    return f"{j}/{mo}/{a}" + (f" {h}:{mi or '00'}" if h else "")
+
+
+def nom_de_fichier(nom):
+    """Nom choisi par l'utilisateur, rendu valable comme nom de fichier (sans « .pdf », sans / \\ : * ? " < > |)."""
+    nom = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", (nom or "").strip())
+    if nom.lower().endswith(".pdf"):
+        nom = nom[:-4]
+    return nom.strip(" .")[:150]
+
+
+def combiner(documents, sortie, signets=True):
+    """Un seul PDF fait des documents donnés (DocumentPDF, dans l'ordre, modifications non enregistrées
+    comprises). signets : un signet par document (son sommaire rangé dessous). Renvoie le nombre de pages."""
+    nouveau = pymupdf.open()
+    sommaire = []
+    try:
+        for d in documents:
+            debut = len(nouveau)
+            nouveau.insert_pdf(d.doc)
+            if signets:
+                sommaire.append([1, d.titre, debut + 1])
+                sommaire += [[niveau + 1, titre, page + debut] for niveau, titre, page, *_ in d.sommaire()
+                             if page >= 1]
+            else:
+                sommaire += [[niveau, titre, page + debut] for niveau, titre, page, *_ in d.sommaire() if page >= 1]
+        if sommaire:
+            nouveau.set_toc(sommaire)
+        nouveau.save(str(sortie), garbage=3, deflate=True)
+        return len(nouveau)
+    finally:
+        nouveau.close()
+
+
+def decoupage(n_pages, mode, valeur=None, sommaire=None):
+    """Parties d'un PDF de n_pages pages, [(première, dernière)] (numérotées depuis 0).
+    mode « tranches » : valeur pages par partie ; « avant » : valeur = pages (1 = première) où commence une
+    nouvelle partie ; « pages » : une page par partie ; « signets » : une partie par signet de premier niveau."""
+    if n_pages <= 0:
+        return []
+    if mode == "pages":
+        debuts = list(range(n_pages))
+    elif mode == "tranches":
+        pas = max(1, int(valeur or 1))
+        debuts = list(range(0, n_pages, pas))
+    elif mode == "avant":
+        debuts = sorted({0} | {int(p) - 1 for p in (valeur or []) if 1 < int(p) <= n_pages})
+    elif mode == "signets":
+        debuts = sorted({0} | {page - 1 for niveau, _t, page, *_ in (sommaire or []) if niveau == 1
+                               and 1 <= page <= n_pages})
+    else:
+        raise ValueError(f"découpage inconnu : {mode}")
+    return [(d, (debuts[k + 1] - 1) if k + 1 < len(debuts) else n_pages - 1) for k, d in enumerate(debuts)]
+
+
+def noms_parties(base, parties, mode=None, sommaire=None):
+    """Noms des fichiers d'un découpage : « base - 1 », « base - 2 »… ; par signet, le titre du signet."""
+    titres = {}
+    if mode == "signets":
+        for niveau, titre, page, *_ in sommaire or []:
+            if niveau == 1:
+                titres.setdefault(page - 1, nom_de_fichier(titre))
+    noms, vus = [], set()
+    for k, (debut, _fin) in enumerate(parties):
+        nom = titres.get(debut) or f"{base} - {k + 1}"
+        unique, j = nom, 2
+        while unique.lower() in vus:
+            unique = f"{nom} ({j})"
+            j += 1
+        vus.add(unique.lower())
+        noms.append(unique)
+    return noms
+
+
+def pages_tapees(texte):
+    """« 3, 7-9 ; 12 » -> [3, 7, 8, 9, 12] (ValueError si illisible)."""
+    pages = []
+    for morceau in re.split(r"[,;\s]+", (texte or "").strip()):
+        if not morceau:
+            continue
+        a, _, b = morceau.partition("-")
+        pages += list(range(int(a), int(b or a) + 1))
+    return pages
 
 
 def _avec_instantane(fonction):

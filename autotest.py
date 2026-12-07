@@ -270,6 +270,19 @@ def autotest(args):
             note(f"ÉCHEC relecture : personne={personne and sorted(personne['docs'])}, ajout={n_ajout}, "
                  f"encore lisible={lisibles}, référence laissée visible={reference}")
 
+        # --- document renommé dans Liasse : l'export anonymisé porte exactement ce nom
+        s6 = relecture.Session(anon, [dossier / "relecture" / "b.pdf"], journal=lambda t: None)
+        s6.analyser()
+        s6.noms = {(dossier / "relecture" / "b.pdf").resolve(): "Contrat renommé"}
+        produits6 = s6.exporter(anonymiser_nom=False, journal=lambda t: None,
+                                dossier_sortie=dossier / "relecture" / "export_noms")
+        s6.fermer()
+        if [pr.name for pr in produits6] == ["Contrat renommé.pdf"]:
+            note("OK     export anonymisé : un document renommé dans Liasse garde son nom")
+        else:
+            ok = False
+            note(f"ÉCHEC nom à l’export : {[pr.name for pr in produits6]}")
+
         # --- ajout de PDF à une relecture ouverte : comparaison avec les documents déjà ouverts
         s3 = relecture.Session(anon, [dossier / "relecture" / "b.pdf"], journal=lambda t: None)
         s3.analyser()
@@ -517,6 +530,54 @@ def autotest(args):
             except Exception:  # noqa: BLE001
                 ok = False
                 note("ÉCHEC blocs de texte :\n" + traceback.format_exc())
+            # combiner, fractionner en fichiers, renommer, liste des commentaires
+            try:
+                q = pymupdf.open()
+                for k in range(4):
+                    q.new_page().insert_text((72, 80), f"Partie {k + 1} du dossier", fontsize=12)
+                q.set_toc([[1, "Statuts", 1], [1, "Annexe : plan", 3]])
+                pq = q[0]
+                an = pq.add_text_annot((100, 120), "x")
+                an.set_info(content="À vérifier")
+                an.update()
+                pq.add_highlight_annot(pq.search_for("Partie 1")).update()
+                q.save(dp / "quatre.pdf")
+                e4, e1 = E.DocumentPDF(dp / "quatre.pdf"), E.DocumentPDF(dp / "blocs.pdf")
+                n_comb = E.combiner([e4, e1], dp / "comb.pdf")
+                with pymupdf.open(dp / "comb.pdf") as cb:
+                    toc = [t[:3] for t in cb.get_toc()]
+                parties = E.decoupage(len(e4), "signets", None, e4.sommaire())
+                noms = E.noms_parties("quatre", parties, "signets", e4.sommaire())
+                for nom, (a, b) in zip(noms, parties):
+                    e4.extraire(list(range(a, b + 1)), dp / f"{nom}.pdf")
+                with pymupdf.open(dp / "Annexe - plan.pdf") as cb:
+                    pages_annexe = len(cb)
+                com = e4.commentaires()
+                e4.renommer_fichier(dp / "Statuts signés.pdf")
+                renomme = (e4.chemin.name == "Statuts signés.pdf" and e4.chemin.exists()
+                           and not (dp / "quatre.pdf").exists() and len(e4) == 4)
+                try:
+                    e4.renommer_fichier(dp / "comb.pdf")
+                    refus = False
+                except FileExistsError:
+                    refus = True
+                tranches = E.decoupage(10, "tranches", 4) == [(0, 3), (4, 7), (8, 9)] and \
+                    E.decoupage(10, "avant", E.pages_tapees("3, 7")) == [(0, 1), (2, 5), (6, 9)]
+                if (n_comb == 5 and toc[:2] == [[1, "quatre", 1], [2, "Statuts", 1]] and [1, "blocs", 5] in toc
+                        and parties == [(0, 1), (2, 3)] and noms == ["Statuts", "Annexe - plan"] and pages_annexe == 2
+                        and [c["type"] for c in com] == ["Text", "Highlight"] and com[0]["contenu"] == "À vérifier"
+                        and com[1]["texte"] == "Partie 1" and renomme and refus and tranches):
+                    note("OK     lecteur PDF : combiner (un signet par document), fractionner en fichiers (signets, "
+                         "tranches, pages choisies), renommer sur le disque, liste des commentaires")
+                else:
+                    ok = False
+                    note(f"ÉCHEC combiner/fractionner/renommer : pages={n_comb} toc={toc} parties={parties} "
+                         f"noms={noms} annexe={pages_annexe} com={com} renommé={renomme} refus={refus} "
+                         f"tranches={tranches}")
+                e4.fermer(); e1.fermer()
+            except Exception:  # noqa: BLE001
+                ok = False
+                note("ÉCHEC combiner/fractionner/renommer :\n" + traceback.format_exc())
             # organiser, fractionner, commenter, plusieurs PDF
             try:
                 eo = E.DocumentPDF(dp / "numerique.pdf")
@@ -1009,6 +1070,7 @@ def autotest(args):
                     raise AssertionError("fichiers récents non retenus")
 
             def essai_lecteur_pdf():
+                import edition_pdf as E
                 import lecteur_pdf
                 if not (dossier / "lecteur_pdf" / "numerique.pdf").exists():
                     return
@@ -1034,11 +1096,46 @@ def autotest(args):
                     lp.activer(lp.documents[0])
                     if not (len(lp.documents) == 2 and len(lp.documents[1]) == 3):
                         raise AssertionError(f"arborescence : {[len(d) for d in lp.documents]} pages")
+                    # modification directe dans la page : un champ posé sur le bloc, validé d'un clic à côté
+                    lp.choisir_outil("texte")
+                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 3)
+                    lp.editer_sur_place(bloc)
+                    champ = lp._sur_place["champ"]
+                    mot = bloc.texte.split()[1]
+                    champ.delete("1.0", "end")
+                    champ.insert("1.0", bloc.texte.replace(mot, mot + "XQ", 1))
+                    lp.placer_sur_place()
+                    lp.valider_sur_place()
+                    if lp._sur_place is not None or not any(mot + "XQ" in b.texte for b in lp.pdf.blocs(0)):
+                        raise AssertionError("modification directe du bloc non appliquée")
+                    lp.annuler()
+                    lp.choisir_outil("lire")
+                    # combiner, renommer, fractionner en nouveaux PDF, liste des commentaires
+                    attendu = len(lp.documents[0]) + len(lp.documents[1])
+                    combine = lp.creer_combine(list(lp.documents[:2]), "Liasse combinée")
+                    lp.renommer(combine)
+                    lp._renommage["champ"].delete(0, "end")
+                    lp._renommage["champ"].insert(0, "Dossier : complet")
+                    lp.finir_renommage(True)
+                    parts = lp.creer_parties(combine, E.decoupage(len(combine), "tranches", 2),
+                                             E.noms_parties("Partie", E.decoupage(len(combine), "tranches", 2)))
+                    lp.pdf.ajouter_note(0, 50, 50, "Note de l’autotest")
+                    lp.apres_modification(page=0)
+                    lp.choisir_panneau("commentaires")
+                    vu = "Note de l’autotest" in lp.liste_commentaires.get("1.0", "end")
+                    lp.aller_commentaire(0)
+                    lp.choisir_panneau("pages")
+                    if not (combine.titre == "Dossier - complet" and len(combine) == attendu
+                            and [d.titre for d in parts] == [f"Partie - {k + 1}" for k in range((attendu + 1) // 2)]
+                            and sum(len(d) for d in parts) == attendu and vu
+                            and all(getattr(d, "temporaire", False) for d in parts)):
+                        raise AssertionError(f"combiner/fractionner : {combine.titre} {len(combine)} p., "
+                                             f"{[d.titre for d in parts]}, commentaire vu={vu}")
                     essai_interface_lecteur(lp)
                     resultat_fenetre["lecteur"] = True
                 finally:
                     for d in list(lp.documents):
-                        d.modifie = False
+                        d.modifie, d.temporaire = False, False
                         lp.fermer_document(d)
                     app.racine.after(300, lambda: app.afficher_onglet("anonymiser"))
             app.racine.after(2900, essai_lecteur_pdf)
@@ -1130,7 +1227,8 @@ def autotest(args):
                 if resultat_fenetre.get("lecteur"):
                     note("OK     lecteur PDF à l’écran : sélection à la souris et copie, souligner, dessin, cadre, tampon "
                          "glissé, signature dessinée, Ctrl+Z / Ctrl+Y, touches de navigation, lien, double page, mode "
-                         "nuit, zoom, présentation, signets, propriétés, impression, récents")
+                         "nuit, zoom, présentation, signets, propriétés, impression, récents, texte modifié directement dans "
+                         "la page, combiner, renommer, fractionner, liste des commentaires")
                 elif not erreurs_tk:
                     ok = False
                     note("ÉCHEC lecteur PDF à l’écran : essai non terminé")
