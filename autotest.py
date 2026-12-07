@@ -378,6 +378,53 @@ def autotest(args):
             note(f"ÉCHEC aller-retour : même code={meme_code}, polo={n_polo}, "
                  f"dossier={sortis5[0].parent if sortis5 else None}, clair={texte_clair[:120]!r}, pages={pages_clair}")
 
+        # --- lecteur PDF : n'importe quel fichier est converti en PDF (rendu interne, sans Office ni LibreOffice)
+        import conversion_pdf
+        dc = dossier / "conversion"
+        dc.mkdir()
+        try:
+            import docx as _docx
+            import openpyxl as _openpyxl
+            from PIL import Image as _Image
+            dw = _docx.Document()
+            dw.add_heading("Compte rendu fictif", 1)
+            dw.add_paragraph("Réunion avec Monsieur Paul VERNIER.")
+            dw.save(dc / "note.docx")
+            cw = _openpyxl.Workbook()
+            cw.active.append(["Nom", "Montant"])
+            cw.active.append(["Dupont", 1250])
+            cw.save(dc / "tableau.xlsx")
+            (dc / "lisez.md").write_text("# Titre\n\nDu **gras** et une liste :\n\n- un\n- deux\n", encoding="utf-8")
+            (dc / "liste.csv").write_text("nom;ville\nDurand;Lyon\n", encoding="utf-8")
+            (dc / "notes.txt").write_text("Ligne accentuée é\n", encoding="cp1252")
+            _Image.new("RGB", (400, 300), "navy").save(dc / "photo.jpg")
+            attendus = {"note.docx": "Paul VERNIER", "tableau.xlsx": "Dupont", "lisez.md": "gras",
+                        "liste.csv": "Durand", "notes.txt": "accentuée", "photo.jpg": ""}
+            vieux = conversion_pdf.chemin_libreoffice
+            conversion_pdf.chemin_libreoffice = lambda: None  # le rendu interne doit suffire partout
+            ratees = []
+            try:
+                for nom, mot in attendus.items():
+                    try:
+                        sortie = conversion_pdf.convertir(dc / nom)
+                        with pymupdf.open(sortie) as cd:
+                            texte = "".join(pg.get_text() for pg in cd)
+                            if not (len(cd) >= 1 and mot in texte):
+                                ratees.append(f"{nom} : {texte[:60]!r}")
+                        conversion_pdf.nettoyer(sortie)
+                    except Exception as e:  # noqa: BLE001
+                        ratees.append(f"{nom} : {e}")
+            finally:
+                conversion_pdf.chemin_libreoffice = vieux
+            if ratees:
+                ok = False
+                note("ÉCHEC conversion en PDF : " + " ; ".join(ratees))
+            else:
+                note(f"OK     conversion en PDF : {', '.join(attendus)} ouverts dans le lecteur")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            note(f"ÉCHEC conversion en PDF : {type(e).__name__} : {e}")
+
         # --- lecteur PDF : modifier le texte en gardant la police d'origine, scans, OCR, pages
         import edition_pdf as E
         dp = dossier / "lecteur_pdf"
@@ -932,6 +979,23 @@ def autotest(args):
                         lp.fermer_document(d)
                     app.racine.after(300, lambda: app.afficher_onglet("anonymiser"))
             app.racine.after(2900, essai_lecteur_pdf)
+
+            def essai_conversion(essais=0):  # fichier non PDF glissé dans le lecteur : converti puis ouvert
+                md = dossier / "conversion" / "lisez.md"
+                if not md.exists():
+                    return
+                if essais == 0:
+                    app.afficher_onglet("pdf")
+                    app.lecteur_pdf.ouvrir_depot([str(md)])
+                convertis = [d for d in app.documents_pdf if getattr(d, "converti_depuis", None)]
+                if not convertis and essais < 60:
+                    return app.racine.after(250, lambda: essai_conversion(essais + 1))
+                resultat_fenetre["conversion"] = bool(convertis) and len(convertis[0]) >= 1
+                for d in convertis:
+                    d.modifie = False
+                    app.lecteur_pdf.fermer_document(d)
+                app.afficher_onglet("anonymiser")
+            app.racine.after(4300, essai_conversion)
             app.racine.after(3300, lambda: app.file.put(("maj_trouvee", {
                 "numero": 99, "nom": "v99", "page": maj.PAGE, "fichier": {"name": "test.exe"}})))
             app.racine.after(3800, lambda: app.changer_reglage("mode", "clair"))
@@ -990,6 +1054,12 @@ def autotest(args):
             else:
                 note("OK     fenêtre unique : document déposé ouvert dans la relecture, thème changé avec documents "
                      "ouverts, Tout fermer")
+            if (dossier / "conversion" / "lisez.md").exists():
+                if resultat_fenetre.get("conversion"):
+                    note("OK     lecteur PDF : fichier Markdown glissé dans le lecteur, converti en PDF et ouvert")
+                else:
+                    ok = False
+                    note(f"ÉCHEC lecteur PDF : fichier non PDF glissé non converti ({resultat_fenetre})")
             if (dossier / "lecteur_pdf" / "complet.pdf").exists() and (dossier / "lecteur_pdf" / "numerique.pdf").exists():
                 if resultat_fenetre.get("lecteur"):
                     note("OK     lecteur PDF à l’écran : sélection à la souris et copie, souligner, dessin, cadre, tampon "

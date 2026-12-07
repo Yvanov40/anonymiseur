@@ -160,6 +160,7 @@ class LecteurPDF(tk.Frame):
         self.resultats, self.rang = [], -1
         self.survol = None
         self.ocr_en_cours = set()
+        self._conversions = set()                   # fichiers en cours de conversion en PDF
         self.replies = set()                        # id() des PDF repliés dans l'arborescence
         self.tout_replier = tk.BooleanVar(value=False)
         self.zones_arbre, self.glisse, self.geste = [], None, None
@@ -613,19 +614,25 @@ class LecteurPDF(tk.Frame):
 
     def ouvrir_depot(self, chemins):
         for c in chemins:
-            if c.lower().endswith(".pdf"):
+            if Path(c).is_file():
                 self.ouvrir(c)
 
     def choisir(self):
         dossier = None
         if self.pdf is not None:
             dossier = str(self.pdf.chemin.parent)
-        for f in filedialog.askopenfilenames(parent=self, title="Ouvrir un ou plusieurs PDF", initialdir=dossier,
-                                             filetypes=[("PDF", "*.pdf")]):
+        import conversion_pdf
+        for f in filedialog.askopenfilenames(parent=self, title="Ouvrir un ou plusieurs documents (convertis en PDF "
+                                             "si besoin)", initialdir=dossier,
+                                             filetypes=conversion_pdf.TYPES_FICHIERS):
             self.ouvrir(f)
 
     def confirmer_abandon(self, document=None):
         document = document or self.pdf
+        if document is not None and document.modifie and getattr(document, "converti_depuis", None):
+            return messagebox.askyesno("Lecteur PDF", f"« {document.converti_depuis.name} » a été converti en PDF "
+                                                      "mais ce PDF n'est pas enregistré. Le fermer quand même ?",
+                                       parent=self)
         if document is not None and document.modifie:
             return messagebox.askyesno("Lecteur PDF", f"« {document.chemin.name} » a des modifications non "
                                                       "enregistrées. Les abandonner ?", parent=self)
@@ -635,8 +642,11 @@ class LecteurPDF(tk.Frame):
         """Ouvre un PDF de plus (ou affiche celui-ci s'il est déjà ouvert), à la page où on l'avait laissé."""
         chemin = Path(chemin)
         for d in self.documents:
-            if d.chemin.resolve() == chemin.resolve():
+            if d.chemin.resolve() == chemin.resolve() or getattr(d, "converti_depuis", None) == chemin.resolve():
                 return self.activer(d)
+        import conversion_pdf
+        if not conversion_pdf.est_pdf(chemin):
+            return self.convertir_puis_ouvrir(chemin)
         try:
             document = E.DocumentPDF(chemin)
         except E.MotDePasseRequis:
@@ -656,6 +666,68 @@ class LecteurPDF(tk.Frame):
         if page:
             self.statut(f"{document.chemin.name} : {len(document)} page(s) — rouvert à la page {page + 1}, "
                         "là où vous l’aviez laissé.")
+
+    def convertir_puis_ouvrir(self, chemin):
+        """Un fichier qui n'est pas un PDF (Word, Excel, image, texte…) est converti en PDF (dans un dossier
+        temporaire, sans bloquer la fenêtre) puis ouvert ; « Enregistrer » proposera de l'enregistrer en PDF."""
+        import threading
+        import conversion_pdf
+        chemin = Path(chemin).resolve()
+        if chemin in self._conversions:
+            return
+        self._conversions.add(chemin)
+        resultat = {}
+
+        def travail():
+            try:
+                resultat["pdf"] = conversion_pdf.convertir(chemin)
+            except Exception as e:  # noqa: BLE001
+                resultat["erreur"] = e
+
+        threading.Thread(target=travail, daemon=True).start()
+        self.statut(f"Conversion de « {chemin.name} » en PDF…")
+        try:
+            self.configure(cursor="watch")
+        except tk.TclError:
+            pass
+
+        def attendre():
+            if not resultat:
+                return self.app.racine.after(100, attendre)
+            self._conversions.discard(chemin)
+            lp = self
+            try:
+                self.configure(cursor="")
+            except tk.TclError:  # lecteur reconstruit pendant la conversion (thème changé…) : le nouveau prend la suite
+                lp = getattr(self.app, "lecteur_pdf", None)
+                if lp is None or lp is self:
+                    return
+            lp.ouvrir_converti(chemin, resultat)
+
+        self.app.racine.after(100, attendre)
+
+    def ouvrir_converti(self, chemin, resultat):
+        """Ouvre le PDF issu d'une conversion (ou dit pourquoi elle a échoué)."""
+        if "erreur" in resultat:
+            messagebox.showerror("Lecteur PDF", f"Impossible de convertir « {chemin.name} » en PDF.\n\n"
+                                                f"{resultat['erreur']}", parent=self)
+            self.statut(f"Conversion de « {chemin.name} » impossible.")
+            return
+        pdf = Path(resultat["pdf"])
+        try:
+            document = E.DocumentPDF(pdf)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Lecteur PDF", f"Impossible d’ouvrir la conversion de « {chemin.name} » : {e}",
+                                 parent=self)
+            return
+        document.converti_depuis = chemin
+        document.modifie = True  # pas encore enregistré nulle part : on le proposera à la fermeture
+        self.documents.append(document)
+        if self.tout_replier.get():
+            self.replies.add(id(document))
+        self.activer(document, 0)
+        self.statut(f"« {chemin.name} » converti en PDF ({len(document)} page(s)). "
+                    "« Enregistrer » pour garder ce PDF.")
 
     def demander_mot_de_passe(self, chemin):
         from tkinter import simpledialog
@@ -705,6 +777,9 @@ class LecteurPDF(tk.Frame):
         self.documents.remove(document)
         self.oublier_rendus(document)
         document.fermer()
+        if getattr(document, "converti_depuis", None):
+            import conversion_pdf
+            conversion_pdf.nettoyer(document.chemin)
         if document is self.pdf:
             self.app.document_pdf = self.documents[min(rang, len(self.documents) - 1)] if self.documents else None
             self.apres_ouverture()
@@ -714,6 +789,8 @@ class LecteurPDF(tk.Frame):
         document = document or self.pdf
         if document is None:
             return
+        if getattr(document, "converti_depuis", None):  # PDF issu d'une conversion : choisir où l'enregistrer
+            return self.enregistrer_sous(document)
         try:
             document.enregistrer()
             self.statut(f"✓ Enregistré : {document.chemin.name}")
@@ -727,15 +804,23 @@ class LecteurPDF(tk.Frame):
         document = document or self.pdf
         if document is None:
             return
+        origine = getattr(document, "converti_depuis", None)
         f = filedialog.asksaveasfilename(parent=self, title="Enregistrer le PDF sous", defaultextension=".pdf",
-                                         initialfile=document.chemin.stem + "_modifie.pdf",
-                                         initialdir=str(document.chemin.parent), filetypes=[("PDF", "*.pdf")])
+                                         initialfile=(origine.stem + ".pdf") if origine else
+                                         document.chemin.stem + "_modifie.pdf",
+                                         initialdir=str((origine or document.chemin).parent),
+                                         filetypes=[("PDF", "*.pdf")])
         if f:
+            temporaire = document.chemin if origine else None
             try:
                 document.enregistrer(f)
             except Exception as e:  # noqa: BLE001
                 messagebox.showerror("Lecteur PDF", f"Enregistrement impossible : {e}", parent=self)
                 return
+            if origine:
+                document.converti_depuis = None
+                import conversion_pdf
+                conversion_pdf.nettoyer(temporaire)
             self.ajouter_recent(document.chemin)
             self.statut(f"✓ Enregistré : {Path(f).name}")
             self.mise_en_page()
@@ -832,6 +917,8 @@ class LecteurPDF(tk.Frame):
             pass
 
     def ajouter_recent(self, chemin):
+        if Path(chemin).parent.name.startswith("anonymiseur_conversion_"):
+            return
         chemin = str(Path(chemin).resolve())
         recents = [c for c in self.app.reglages.get("pdf_recents", []) if c != chemin]
         self.app.reglages["pdf_recents"] = [chemin] + recents[:11]
@@ -839,7 +926,7 @@ class LecteurPDF(tk.Frame):
 
     def memoriser(self, enregistrer=True):
         """Page affichée du PDF actif : il sera rouvert au même endroit."""
-        if self.pdf is None or not self.positions:
+        if self.pdf is None or not self.positions or getattr(self.pdf, "converti_depuis", None):
             return
         positions = self.app.reglages.setdefault("pdf_positions", {})
         cle = str(self.pdf.chemin.resolve())
