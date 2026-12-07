@@ -280,6 +280,37 @@ def _moindres_carres(points):
     return pente, ordonnee
 
 
+def fusionner_lignes(groupes):
+    """Morceaux d'une même ligne de texte recollés. Sur une photo (page inclinée, bombée) ou un scan de travers,
+    l'OCR coupe souvent une ligne en deux ou trois morceaux côte à côte : modifier le texte n'en montrerait qu'une
+    partie, et les mots réécrits s'aligneraient mal. groupes : listes de mots (x0, y0, x1, y1, texte, ...)."""
+    import statistics
+    groupes = [sorted(g, key=lambda m: m[0]) for g in groupes if g]
+    while True:
+        meilleur = None
+        for i, a in enumerate(groupes):
+            for j, b in enumerate(groupes):
+                if i == j:
+                    continue
+                h = statistics.median([m[3] - m[1] for m in a + b])
+                fin, debut = a[-1], b[0]
+                ecart = debut[0] - fin[2]
+                if not (-0.4 * h <= ecart <= 3 * h) or b[-1][2] <= a[-1][2] or b[0][0] <= a[0][0]:
+                    continue
+                if abs((fin[1] + fin[3]) / 2 - (debut[1] + debut[3]) / 2) > 0.45 * h:
+                    continue
+                if abs(fin[3] - debut[3]) > 0.6 * h and abs(fin[1] - debut[1]) > 0.6 * h:
+                    continue
+                cout = abs(ecart) + abs((fin[1] + fin[3]) / 2 - (debut[1] + debut[3]) / 2)
+                if meilleur is None or cout < meilleur[0]:
+                    meilleur = (cout, i, j)
+        if meilleur is None:
+            return groupes
+        _, i, j = meilleur
+        groupes[i] = sorted(groupes[i] + groupes[j], key=lambda m: m[0])
+        del groupes[j]
+
+
 def _droite(points):
     """Droite des moindres carrés y = a + b·x (ligne d'écriture d'un scan un peu de travers)."""
     n = len(points)
@@ -315,8 +346,15 @@ def effacer(image, boite, fond, encre):
         if min(bande.convert("L").getdata()) >= seuil:
             image.paste(bande, (x0, y0), masque)
             return
-    from PIL import Image
-    image.paste(Image.new(image.mode, (x1 - x0, h), fond if image.mode == "RGB" else sum(fond) // 3), (x0, y0), masque)
+    # lignes serrées : pas d'interligne propre ; le papier est reconstitué sur place (encre retirée par
+    # fermeture morphologique), ce qui garde les variations d'éclairage d'une photo au lieu d'une tache unie
+    k = max(5, (h // 2) | 1)
+    m = k
+    zone = (max(0, x0 - m), max(0, y0 - m), min(image.width, x1 + m), min(image.height, y1 + m))
+    papier = image.crop(zone).filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k)) \
+        .filter(ImageFilter.BoxBlur(2))
+    papier = papier.crop((x0 - zone[0], y0 - zone[1], x0 - zone[0] + (x1 - x0), y0 - zone[1] + h))
+    image.paste(papier, (x0, y0), masque)
 
 
 def qualite_jpeg(flux):
@@ -439,7 +477,7 @@ class BanqueGlyphes:
                 cle = (donnees["block_num"][i], donnees["par_num"][i], donnees["line_num"][i])
                 x, y, w, h = donnees["left"][i], donnees["top"][i], donnees["width"][i], donnees["height"][i]
                 par_ligne.setdefault(cle, []).append((x, y, x + w, y + h, mot.strip()))
-        for mots in par_ligne.values():
+        for mots in fusionner_lignes(par_ligne.values()):
             lettres_ligne, ecarts, decoupes = [], [], []
             for x0, y0, x1, y1, mot in sorted(mots):
                 dedans = [b for b in boites
@@ -517,17 +555,21 @@ class BanqueGlyphes:
     def accord(a, b):
         return sum(x == y for x, y in zip(a, b)) / len(a)
 
-    def forme_police(self, fichier, c, taille=48):
-        """(silhouette de « c » dans la police, largeur de son encre rapportée à la hauteur d'un « x »)."""
-        cle = (str(fichier), c, taille)
+    def forme_police(self, fichier, c, taille=48, flou=0.0):
+        """(silhouette de « c » dans la police, largeur de son encre rapportée à la hauteur d'un « x »).
+        flou : lettre dessinée à la taille de la page puis floutée comme elle (photo, scan flou), pour que la
+        comparaison des silhouettes ne favorise pas les polices grasses."""
+        cle = (str(fichier), c, taille, flou)
         if not hasattr(self, "_formes_police"):
             self._formes_police = {}
         if cle not in self._formes_police:
-            from PIL import Image, ImageDraw
+            from PIL import Image, ImageDraw, ImageFilter
             police = _police(fichier, taille)
             b = police.getbbox(c)
             modele = Image.new("L", (max(1, b[2] - b[0]) + 8, max(1, b[3] - b[1]) + 8), 255)
             ImageDraw.Draw(modele).text((4 - b[0], 4 - b[1]), c, font=police, fill=0)
+            if flou:
+                modele = modele.filter(ImageFilter.GaussianBlur(flou))
             encre = modele.point(lambda v: 255 if v < 128 else 0).getbbox()
             bx = police.getbbox("x")
             ratio = (encre[2] - encre[0]) / max(1, bx[3] - bx[1]) if encre else None
@@ -543,16 +585,27 @@ class BanqueGlyphes:
         silhouettes = {c: [f for f in (self.forme(g[0].convert("L")) for g in self.glyphes[c][:4]) if f]
                        for c in lettres}
 
+        # lettres de la page petites (photo, scan basse résolution) : les polices sont aussi comparées dessinées à
+        # cette taille et floutées comme la page (sinon une police grasse ressemble plus qu'une police fine floutée)
+        xh = statistics.median([l["xh"] for l in self.lignes]) if self.lignes else 20
+        rendus = [(48, 0.0)]
+        if xh < 16:
+            taille = max(8, int(round(xh / 0.47)))
+            rendus += [(taille, 0.0), (taille, 0.35 * xh / 8), (taille, 0.7 * xh / 8)]
+
         def note(fichier, choix):
-            notes = []
-            for c in choix:
-                try:
-                    ref, _ = self.forme_police(fichier, c)
-                except Exception:  # noqa: BLE001 — police illisible ou sans cette lettre
-                    return -1
-                if ref and silhouettes[c]:
-                    notes += [self.accord(f, ref) for f in silhouettes[c]]
-            return sum(notes) / len(notes) if notes else 0
+            meilleure = 0
+            for taille, flou in rendus:
+                notes = []
+                for c in choix:
+                    try:
+                        ref, _ = self.forme_police(fichier, c, taille, flou)
+                    except Exception:  # noqa: BLE001 — police illisible ou sans cette lettre
+                        return -1
+                    if ref and silhouettes[c]:
+                        notes += [self.accord(f, ref) for f in silhouettes[c]]
+                meilleure = max(meilleure, sum(notes) / len(notes) if notes else 0)
+            return meilleure
         # 1er tri rapide sur 8 lettres parmi toutes les polices de l'ordinateur, puis 24 lettres pour les meilleures
         courantes = candidates_polices()
         tri = sorted(((note(f, lettres[:8]) + (0.01 if f in courantes else 0), i, f)
@@ -564,6 +617,17 @@ class BanqueGlyphes:
             n = note(fichier, lettres)
             if n > note_max:
                 meilleure, note_max = fichier, n
+        # gras gagnant de peu : la version normale de la même police est préférée (le flou d'une photo
+        # épaissit le trait et fait ressembler une écriture normale à du gras)
+        if meilleure is not None and "bold" in meilleure.stem.lower():
+            for nom in (meilleure.stem.replace("-Bold", "-Regular"), meilleure.stem.replace("Bold", ""),
+                        meilleure.stem.replace("-Bold", "")):
+                normale = meilleure.with_name(nom + meilleure.suffix)
+                if normale != meilleure and normale.exists():
+                    n = note(normale, lettres)
+                    if n >= note_max - 0.03:
+                        meilleure, note_max = normale, n
+                    break
         self._police = (meilleure, note_max)
         return self._police
 
@@ -839,10 +903,12 @@ class BanqueGlyphes:
             moyenne = np.asarray(encres, dtype=np.float32).mean(axis=0).sum() / 3
             plein = float(np.clip((sum(fond) / 3 - moyenne) / max(1.0, sum(fond) / 3 - sum(encre) / 3), 0.5, 1.0))
         quantite = np.zeros(erreurs.shape)  # encre dessinée, pour la comparer à l'encre vraie
-        total_vrai = 0.0
+        pic = np.zeros(erreurs.shape)       # noirceur du cœur du trait dessiné, à comparer à celle des vraies lettres
+        total_vrai, pic_vrai = 0.0, 0.0
         for c, g in exemples:
             vrai = self._noirceur(g[0], fond, encre)
             total_vrai += float(vrai.sum())
+            pic_vrai += float(np.percentile(vrai, 97))
             for i, flou in enumerate(flous):
                 for gi, graisse in enumerate(graisses):
                     alpha = self._aligne(m, modele, c, flou, vrai, graisse)
@@ -856,11 +922,27 @@ class BanqueGlyphes:
                             essai = plein * np.clip((alpha - bas) / (haut - bas), 0, 1)
                             erreurs[i, gi, j, k] += float(np.abs(essai - vrai).mean())
                             quantite[i, gi, j, k] += float(essai.sum())
+                            pic[i, gi, j, k] += float(np.percentile(essai, 97))
         # parmi les réglages presque aussi fidèles que le meilleur, celui qui met autant d'encre que la page
         # (l'écart pixel à pixel favorise un trait trop fin dès que les formes diffèrent un peu)
+        rapport = quantite / max(total_vrai, 1e-6)
+        # un trait aussi noir que celui de la page (sinon, sur une photo floue, les lettres dessinées pâlissent
+        # jusqu'à disparaître : c'est l'écart pixel à pixel le plus petit quand les formes diffèrent)
+        noir_ok = pic >= 0.8 * pic_vrai
+        if noir_ok.any():
+            erreurs = np.where(noir_ok, erreurs, erreurs + 1e6)
         proches_min = erreurs <= erreurs.min() * 1.03
-        ecart_encre = np.where(proches_min, np.abs(quantite / max(total_vrai, 1e-6) - 1), np.inf)
+        ecart_encre = np.where(proches_min, np.abs(rapport - 1), np.inf)
         i, gi, j, k = np.unravel_index(int(np.argmin(ecart_encre)), erreurs.shape)
+        if not 0.8 <= rapport[i, gi, j, k] <= 1.25:
+            # lettres petites et floues (photo) : l'écart pixel à pixel préfère presque « pas de lettre » ; on
+            # garde le plus fidèle parmi les réglages qui mettent autant d'encre que la page
+            justes = (rapport >= 0.8) & (rapport <= 1.25)
+            if justes.any():
+                i, gi, j, k = np.unravel_index(int(np.argmin(np.where(justes, erreurs, np.inf))), erreurs.shape)
+            else:
+                i, gi, j, k = np.unravel_index(int(np.argmin(np.abs(rapport - 1) + erreurs / max(erreurs.min(), 1e-9)
+                                                             * 0)), erreurs.shape)
         reglage.update(flou=flous[i], graisse=graisses[gi], bas=float(bas_l[j]), haut=float(haut_l[k]))
         if encres:
             reglage["encres"] = encres
@@ -1217,8 +1299,25 @@ class BanqueGlyphes:
         if dessin is None:
             return
         alpha, (ox, oy), _ = dessin
+        brut = alpha
         alpha = np.clip((alpha - modele["bas"]) / max(0.05, modele["haut"] - modele["bas"]), 0, 1)
-        if not (alpha > 0.5).any():
+        # cœur du trait aussi noir que celui des vraies lettres de la page : sur une photo floue, le réglage du
+        # trait peut le rendre trop pâle, voire réduit à quelques points ; la lettre floutée est alors gardée
+        # entière (forme intacte) et foncée comme la page
+        cible_noir = self.noirceur_lettres(r["fond"], r["encre"])
+        if brut.max() > 0.02 and (alpha > 0.5 * cible_noir).sum() < 0.6 * (brut > 0.5 * brut.max()).sum():
+            flou = min(modele["flou"], 1.3)
+            net = self.dessiner(modele["metrique"], modele, c, flou, decalage=origine_x % 1, decalage_y=base % 1,
+                                absolu=True, graisse=0)
+            if net is not None and net[0].max() > 0.02:
+                alpha, (ox, oy), _ = net
+                alpha = np.clip(alpha / alpha.max(), 0, 1) * cible_noir
+            else:
+                alpha = np.clip(brut / brut.max(), 0, 1) * cible_noir
+        elif alpha.max() > cible_noir * 1.1:  # pas plus noire que les vraies lettres
+            alpha = alpha * (cible_noir / alpha.max())
+        alpha = self._flou_comme_la_page(alpha, cible_noir, r["fond"], r["encre"])
+        if not (alpha > 0.1).any():
             return
         # origine posée au quart de pixel près (le calque est déjà décalé de la partie fractionnaire)
         gauche = int(round(origine_x - ox))
@@ -1235,6 +1334,69 @@ class BanqueGlyphes:
         from PIL import Image
         image.paste(Image.fromarray(np.clip(sortie, 0, 255).astype("uint8"), "RGB"), region[:2])
         r["zones_jpeg"].append(region)
+
+    @staticmethod
+    def _bord(n):
+        """Part de pixels « de bord » (ni papier ni cœur du trait) : grande quand l'écriture est floue."""
+        milieu = int(((n > 0.2) & (n < 0.65)).sum())
+        coeur = int((n >= 0.65).sum())
+        return milieu / max(1, coeur + milieu)
+
+    def bord_lettres(self, fond, encre):
+        """Flou des vraies lettres de la page, mesuré directement sur leurs bords."""
+        if not hasattr(self, "_bord_lettres"):
+            import numpy as np
+            f, e = sum(fond) / 3, sum(encre) / 3
+            valeurs = []
+            for liste in self.glyphes.values():
+                for g in liste[:3]:
+                    gris = np.asarray(g[0].convert("L"), dtype=np.float32)
+                    if gris.size and f - e > 10:
+                        valeurs.append(self._bord(np.clip((f - gris) / (f - e), 0, 1)))
+            self._bord_lettres = float(np.median(valeurs)) if len(valeurs) >= 5 else None
+        return self._bord_lettres
+
+    def _flou_comme_la_page(self, alpha, cible_noir, fond, encre):
+        """Lettre dessinée floutée juste assez pour que ses bords ressemblent à ceux des vraies lettres
+        (le réglage appris peut échouer sur une photo : lettres trop nettes à côté des vraies)."""
+        import numpy as np
+        from PIL import Image, ImageFilter
+        voulu = self.bord_lettres(fond, encre)
+        if voulu is None or alpha.max() <= 0.02:
+            return alpha
+        n = alpha / max(cible_noir, 1e-3)
+        if self._bord(n) >= voulu - 0.05:
+            return alpha
+        meilleur, ecart = alpha, abs(self._bord(n) - voulu)
+        marge = 4
+        image = Image.fromarray(np.pad(np.clip(alpha * 255, 0, 255), marge).astype("uint8"))
+        for sigma in (0.4, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0):
+            essai = np.asarray(image.filter(ImageFilter.GaussianBlur(sigma)), dtype=np.float32)[marge:-marge, marge:-marge] / 255
+            if essai.max() <= 0.02:
+                break
+            essai = np.clip(essai / np.percentile(essai[essai > 0.02], 97) * cible_noir, 0, 1) \
+                if (essai > 0.02).any() else essai
+            e = abs(self._bord(essai / max(cible_noir, 1e-3)) - voulu)
+            if e < ecart:
+                meilleur, ecart = essai, e
+        return meilleur
+
+    def noirceur_lettres(self, fond, encre):
+        """Noirceur (0 = papier, 1 = encre) du cœur du trait des vraies lettres de la page."""
+        if not hasattr(self, "_noirceur_lettres"):
+            import numpy as np
+            valeurs = []
+            for liste in self.glyphes.values():
+                for g in liste[:3]:
+                    gris = np.asarray(g[0].convert("L"), dtype=np.float32)
+                    if gris.size:
+                        valeurs.append(float(np.percentile(gris, 8)))
+            f, e = sum(fond) / 3, sum(encre) / 3
+            if valeurs and f - e > 10:
+                self._noirceur_lettres = float(np.clip((f - float(np.median(valeurs))) / (f - e), 0.3, 1.0))
+            else:
+                self._noirceur_lettres = 1.0
+        return self._noirceur_lettres
 
     def finir(self, image, r):
         """Lettres dessinées : passées par la même compression JPEG que le scan (petits défauts identiques)."""
@@ -1265,6 +1427,134 @@ class BanqueGlyphes:
 
 
 # ------------------------------------------------------------------ réécriture d'une ligne
+
+def encre_voisine(gris, haut, bas, seuil):
+    """Masque (lignes haut..bas de « gris », tableau numpy) de l'encre des lignes voisines qui déborde dans la bande
+    de la ligne : traits qui continuent au-delà du haut ou du bas de la bande (jambages de la ligne du dessus,
+    majuscules de la ligne du dessous quand les lignes sont serrées)."""
+    import numpy as np
+    encre = gris < seuil
+    hauteur, largeur = encre.shape
+    etranger = np.zeros_like(encre)
+
+    def voisins(ligne):
+        v = ligne.copy()
+        v[1:] |= ligne[:-1]
+        v[:-1] |= ligne[1:]
+        return v
+    # du bas vers le haut : ce qui touche l'encre sous la bande
+    courant = encre[min(bas, hauteur - 1)] if bas < hauteur else np.zeros(largeur, bool)
+    for y in range(min(bas, hauteur) - 1, haut - 1, -1):
+        courant = encre[y] & voisins(courant)
+        etranger[y] |= courant
+    courant = encre[haut - 1] if haut > 0 else np.zeros(largeur, bool)
+    for y in range(haut, min(bas, hauteur)):
+        courant = encre[y] & voisins(courant)
+        etranger[y] |= courant
+    return etranger
+
+
+def reecrire_ligne_redressee(image, boite, mots, nouveau, banque, cible, fond, encre):
+    """Comme reecrire_ligne, en protégeant ce qui n'est pas la ligne :
+    - ligne penchée (photo, scan de travers) : la page est redressée le temps de la modification (cisaillement
+      vertical : la ligne devient horizontale), puis remise penchée comme avant ;
+    - encre des lignes voisines qui déborde dans la bande (lignes serrées) : mise de côté pendant la réécriture
+      (ni effacée, ni décalée avec les mots), puis remise à sa place ;
+    - seuls les pixels changés sont reportés dans la page."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    pente = cible["pente"]
+    penchee = abs(pente) * (boite[2] - boite[0]) >= 1.5
+    xref = boite[0]
+
+    def decale(x):
+        return pente * (x - xref) if penchee else 0.0
+
+    def boite_redressee(b):
+        dy = decale((b[0] + b[2]) / 2)
+        return (b[0], int(round(b[1] - dy)), b[2], int(round(b[3] - dy)))
+
+    def cisailler(im, signe, filtre=Image.BICUBIC):
+        if not penchee:
+            return im.copy()
+        return im.transform(im.size, Image.AFFINE, (1, 0, 0, signe * pente, 1, -signe * pente * xref), filtre)
+
+    mots_r = [boite_redressee(m[:4]) + tuple(m[4:]) for m in mots]
+    if penchee:
+        boite_r = (boite[0], min([m[1] for m in mots_r] or [boite[1]]) - 2, boite[2],
+                   max([m[3] for m in mots_r] or [boite[3]]) + 2)
+    else:
+        boite_r = tuple(boite)
+    avant = cisailler(image, 1)
+    travail = avant.copy()
+    # encre des lignes voisines dans la bande : remplacée par le fond du papier (estimé autour) le temps de réécrire
+    haut, bas = max(0, boite_r[1] - 3), min(image.height, boite_r[3] + 3)
+    gris = np.asarray(avant.convert("L"), dtype=np.int16)
+    seuil = (sum(fond) + sum(encre)) / 6 * 0.5 + max(sum(fond) / 3 - 25, 0) * 0.5
+    voisine = np.zeros(gris.shape, bool)
+    voisine[haut:bas] = encre_voisine(gris, haut, bas, seuil)[haut:bas]
+    if voisine.any():
+        voisine_img = Image.fromarray((voisine * 255).astype("uint8")).filter(ImageFilter.MaxFilter(5))
+        marge = max(4, int(cible["xh"]))
+        zone = (0, max(0, haut - marge), image.width, min(image.height, bas + marge))
+        k = max(5, int(cible["xh"] * 0.8)) | 1
+        papier = avant.crop(zone).filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k)) \
+            .filter(ImageFilter.BoxBlur(2))
+        fond_estime = avant.copy()
+        fond_estime.paste(papier, zone[:2])
+        travail.paste(fond_estime, (0, 0), voisine_img)
+    else:
+        voisine_img = None
+
+    rang = banque.lignes.index(cible)
+    sauvegarde = (cible["base0"], cible["pente"], list(banque.mots))
+    ajoutes = []
+    try:
+        if penchee:
+            cible["base0"], cible["pente"] = cible["base0"] + pente * xref, 0.0
+            nouveaux_mots = []
+            for m in banque.mots:
+                if m[6] != rang:
+                    nouveaux_mots.append(m)
+                    continue
+                lettres = []
+                for c, *b in m[5]:
+                    br = boite_redressee(b)
+                    lettres.append((c,) + br)
+                    if tuple(b) in banque.centres and br not in banque.centres:
+                        cx, cy = banque.centres[tuple(b)]
+                        banque.centres[br] = (cx, cy - decale(cx))
+                        ajoutes.append(br)
+                nouveaux_mots.append(boite_redressee(m[:4]) + (m[4], lettres, m[6]))
+            banque.mots = nouveaux_mots
+        resultat = reecrire_ligne(travail, boite_r, mots_r, nouveau, banque, cible, fond, encre)
+    finally:
+        cible["base0"], cible["pente"] = sauvegarde[0], sauvegarde[1]
+        banque.mots = sauvegarde[2]
+        for b in ajoutes:
+            banque.centres.pop(b, None)
+    if resultat is None:
+        return None
+    if voisine_img is not None:  # l'encre des lignes voisines revient exactement à sa place
+        travail.paste(avant, (0, 0), voisine_img)
+    # pixels changés, dans la bande de la ligne seulement
+    a = np.asarray(avant.convert("L"), dtype=np.int16)
+    b = np.asarray(travail.convert("L"), dtype=np.int16)
+    change = np.abs(a - b) > 1
+    hauteur = boite_r[3] - boite_r[1]
+    garde = np.zeros_like(change)
+    garde[max(0, boite_r[1] - hauteur // 4):boite_r[3] + hauteur // 4 + 1, max(0, boite_r[0] - hauteur):] = True
+    change &= garde
+    if not change.any():
+        return resultat
+    if not penchee:
+        image.paste(travail, (0, 0), Image.fromarray((change * 255).astype("uint8")))
+        return resultat
+    masque = Image.fromarray((change * 255).astype("uint8")).filter(ImageFilter.MaxFilter(3))
+    masque = cisailler(masque, -1, Image.BILINEAR).filter(ImageFilter.GaussianBlur(0.6))
+    image.paste(cisailler(travail, -1), (0, 0), masque)
+    return resultat
+
 
 def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
     """Réécrit une ligne de scan : mots identiques gardés (pixels d'origine), et dans un mot modifié les lettres
@@ -1310,10 +1600,32 @@ def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
         if x1 <= x0:
             return
         dy = banque.base(cible, x0 + decalage) - banque.base(cible, x0)
-        morceau, position = decaler(bande.crop((x0, 0, x1, bande.height)), x0 + decalage, haut_bande + dy, fond)
-        image.paste(morceau, position)
+        # 2 pixels de plus de chaque côté, retirés après le décalage : les bords interpolés avec la couleur de
+        # remplissage laisseraient sinon de fines lignes claires aux jointures entre deux morceaux recopiés
+        a0, a1 = max(0, x0 - 2), min(bande.width, x1 + 2)
+        morceau, (px, py) = decaler(bande.crop((a0, 0, a1, bande.height)), a0 + decalage, haut_bande + dy, fond)
+        retrait_g = x0 - a0
+        largeur = x1 - x0 + 1
+        morceau = morceau.crop((retrait_g, 0, min(morceau.width, retrait_g + largeur), morceau.height))
+        image.paste(morceau, (px + retrait_g, py))
 
     gris_bande = bande.convert("L")
+    # boîtes des mots élargies à toute leur encre (l'OCR coupe souvent le bord d'une lettre floue) : un mot recopié
+    # ne perd pas un morceau de sa première ou de sa dernière lettre
+    import numpy as np
+    colonnes = np.asarray(gris_bande, dtype=np.int16).min(axis=0)
+    seuil_encre = (sum(fond) + sum(encre)) / 6
+    elargis = []
+    for n, m in enumerate(mots):
+        gauche_max = (mots[n - 1][2] + 1) if n > 0 else max(0, m[0] - int(cible["xh"]))
+        droite_max = (mots[n + 1][0] - 1) if n + 1 < len(mots) else min(len(colonnes) - 1, m[2] + int(cible["xh"]))
+        x0, x1 = int(m[0]), int(m[2])
+        while x0 - 1 > gauche_max and 0 <= x0 - 1 < len(colonnes) and colonnes[x0 - 1] < seuil_encre:
+            x0 -= 1
+        while x1 + 1 < droite_max and 0 <= x1 + 1 < len(colonnes) and colonnes[x1 + 1] < seuil_encre:
+            x1 += 1
+        elargis.append((x0, m[1], x1) + tuple(m[3:]))
+    mots = elargis
 
     def decalages(mot):
         """Centre de chaque lettre du mot par rapport à son origine, d'après le modèle de l'écriture."""
@@ -1355,6 +1667,18 @@ def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
             estimations.append(centre_lettre(i, t, mot) - decalage)
         return statistics.median(estimations)
 
+    # bords flous (photo, scan flou) : l'encre déborde des boîtes des mots ; un mot recopié emporte ce halo, sans
+    # mordre sur le mot voisin
+    halo = max(1, int(round(0.3 * cible["xh"])))
+
+    def marge_gauche(k):
+        voisin = mots[k - 1][2] if k > 0 else None
+        return 1 if voisin is None and halo <= 1 else max(1, min(halo, int((mots[k][0] - voisin) / 2)) if voisin is not None else halo)
+
+    def marge_droite(k):
+        voisin = mots[k + 1][0] if k + 1 < len(mots) else None
+        return max(1, min(halo, int((voisin - mots[k][2]) / 2)) if voisin is not None else halo)
+
     # état de l'écriture : centre de la dernière lettre posée (ou origine du premier mot changé)
     etat = {"centre": None, "lettre": None, "origine": None, "decalage": 0.0}
     if i_ancien < len(mots):
@@ -1368,7 +1692,7 @@ def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
     else:  # mots ajoutés au bout de la ligne
         etat.update(centre=centre_lettre(len(mots) - 1, -1, anciens[-1]), lettre=anciens[-1][-1])
         efface = mots[-1][2] + 1
-    fin = max(m[2] for m in mots) + 2
+    fin = max(m[2] for m in mots) + 2 + halo
     effacer(image, (efface - 1, boite[1], fin, boite[3]), fond, encre)
 
     def place(c, entre_mots):
@@ -1387,7 +1711,7 @@ def reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre):
                 d = etat["decalage"]  # espace d'origine
             else:
                 d = place(mot[0], entre_mots) - centre_lettre(k, 0, mot)
-            recopier(mots[k][0] - 1, mots[k][2] + 1, d)
+            recopier(mots[k][0] - marge_gauche(k), mots[k][2] + marge_droite(k), d)
             etat.update(centre=centre_lettre(k, -1, mot) + d, lettre=mot[-1], decalage=d)
             r["recopiees"] += len(mot)
             precedent = k

@@ -2715,15 +2715,15 @@ class LecteurPDF(tk.Frame):
                         anchor="w", justify="left", wraplength=px(560))
         info.pack(fill="x")
         images = {}
-        etiquettes = []
-        for titre in ("Avant", "Après"):
+        etiquettes, rangees = [], []
+        for titre in ("Avant", "Après"):  # affichées seulement quand il y a une image (pas de cadres vides)
             ligne_cadre = tk.Frame(cadre, bg=th.carte)
-            ligne_cadre.pack(fill="x", pady=(px(4), 0))
             tk.Label(ligne_cadre, text=titre, width=6, bg=th.carte, fg=th.discret, font=th.f(9), anchor="w").pack(
                 side="left")
             e = tk.Label(ligne_cadre, bg="#ffffff", bd=1, relief="solid")
             e.pack(side="left")
             etiquettes.append(e)
+            rangees.append(ligne_cadre)
         pdf = self.pdf
         try:
             scan = pdf._image_scan(ligne.page)  # lu ici (fil de la fenêtre) : le calcul ne touche plus au document
@@ -2732,16 +2732,34 @@ class LecteurPDF(tk.Frame):
             return
         etat = {"demande": None, "travail": False, "minuterie": None}
 
+        def poser(rang, image):
+            largeur = px(560)
+            e = etiquettes[rang]
+            k = min(2.0, largeur / max(1, image.width))
+            petite = image.resize((max(1, int(image.width * k)), max(1, int(image.height * k))))
+            images[e] = theme.photo(petite)
+            e.configure(image=images[e])
+            if not rangees[rang].winfo_ismapped():
+                rangees[rang].pack(fill="x", pady=(px(4), 0))
+
         def montrer(avant, apres, explication, texte):
             if not cadre.winfo_exists() or texte != valeur.get():
                 return
-            largeur = px(560)
-            for e, image in zip(etiquettes, (avant, apres)):
-                k = min(2.0, largeur / max(1, image.width))
-                petite = image.resize((max(1, int(image.width * k)), max(1, int(image.height * k))))
-                images[e] = theme.photo(petite)
-                e.configure(image=images[e])
+            poser(0, avant)
+            poser(1, apres)
             info.configure(text="Aperçu — " + explication)
+
+        try:  # la ligne telle qu'elle est, tout de suite
+            _x, cadre_img, image_scan, _q = scan
+            kx, ky = image_scan.width / cadre_img.width, image_scan.height / cadre_img.height
+            r = ligne.rect
+            marge = 5 * ky
+            poser(0, image_scan.crop((max(0, int((r.x0 - cadre_img.x0) * kx - marge)),
+                                      max(0, int((r.y0 - cadre_img.y0) * ky - marge)),
+                                      min(image_scan.width, int((r.x1 - cadre_img.x0) * kx + marge)),
+                                      min(image_scan.height, int((r.y1 - cadre_img.y0) * ky + marge)))))
+        except Exception:  # noqa: BLE001
+            pass
 
         def calculer():
             texte = etat["demande"]

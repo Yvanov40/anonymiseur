@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pymupdf
 
-from ecriture_scan import (BanqueGlyphes, ajuster_taille, couleurs_fond_encre, effacer,
-                           police_ressemblante, qualite_jpeg, reecrire_ligne)
+from ecriture_scan import (BanqueGlyphes, fusionner_lignes, ajuster_taille, couleurs_fond_encre, effacer,
+                           police_ressemblante, qualite_jpeg, reecrire_ligne_redressee)
 
 # ------------------------------------------------------------------ polices du système
 
@@ -273,8 +273,7 @@ class DocumentPDF:
             for x0, y0, x1, y1, mot, ligne in mots_lus:
                 par_ligne.setdefault(ligne, []).append((dx + x0 * k, dy + y0 * k, dx + x1 * k, dy + y1 * k, mot))
             lignes = []
-            for mots in par_ligne.values():
-                mots.sort(key=lambda m: m[0])
+            for mots in fusionner_lignes(par_ligne.values()):
                 rect = pymupdf.Rect(min(m[0] for m in mots), min(m[1] for m in mots),
                                     max(m[2] for m in mots), max(m[3] for m in mots))
                 lignes.append(Ligne(n, rect, " ".join(m[4] for m in mots), scan=True, mots=mots,
@@ -411,7 +410,7 @@ class DocumentPDF:
                      int((m[3] - cadre.y0) * ky), m[4]) for m in ligne.mots]
             sauvegarde = image.copy()
             try:
-                explication = reecrire_ligne(image, boite, mots, nouveau, banque, cible, fond, encre)
+                explication = reecrire_ligne_redressee(image, boite, mots, nouveau, banque, cible, fond, encre)
             except Exception:  # noqa: BLE001 — cas imprévu : la ligne est réécrite avec la police seule
                 image.paste(sauvegarde)
                 cible = None
