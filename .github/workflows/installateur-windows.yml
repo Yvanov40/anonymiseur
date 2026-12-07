@@ -71,6 +71,8 @@ jobs:
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q "/DVersion=${{ steps.version.outputs.version }}" installateur.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # copie sous l'ancien nom : les versions installées avant le changement de nom la cherchent pour se mettre à jour
+          Copy-Item "sortie\Installer-Liasse-${{ steps.version.outputs.version }}.exe" "sortie\Installer-Anonymiseur-${{ steps.version.outputs.version }}.exe"
           Get-ChildItem sortie
           foreach ($f in Get-ChildItem sortie\*.exe) {
             if ($f.Length -ge 2GB) { Write-Error "$($f.Name) dépasse 2 Go : GitHub refusera de le publier"; exit 1 }
@@ -79,11 +81,11 @@ jobs:
       - name: Version ZIP (sans installateur, pour les postes qui bloquent le dossier temporaire)
         run: |
           $v = "${{ steps.version.outputs.version }}"
-          $racine = "portable_build\Anonymiseur-$v"
+          $racine = "portable_build\Liasse-$v"
           New-Item -ItemType Directory -Force $racine | Out-Null
           Copy-Item "dist\Anonymiseur" "$racine\Anonymiseur" -Recurse
           Copy-Item "portable\Installer.bat", "portable\Desinstaller.bat", "portable\LISEZ-MOI.txt" $racine
-          7z a -tzip -mx=5 "sortie\Anonymiseur-$v-zip.zip" ".\portable_build\*" | Out-Null
+          7z a -tzip -mx=5 "sortie\Liasse-$v-zip.zip" ".\portable_build\*" | Out-Null
           Get-ChildItem sortie
 
       - name: Résumé de l'autotest
@@ -96,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: Installer-Anonymiseur-v${{ steps.version.outputs.version }}
+          name: Installer-Liasse-v${{ steps.version.outputs.version }}
           path: |
             sortie/*.exe
             sortie/*.zip
@@ -108,18 +110,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
-          name: Anonymiseur v${{ steps.version.outputs.version }}
+          name: Liasse v${{ steps.version.outputs.version }}
           make_latest: true
           files: |
             sortie/*.exe
             sortie/*.zip
           body: |
-            Installateur Windows de l'Anonymiseur (version v${{ steps.version.outputs.version }}).
-            Téléchargez **Installer-Anonymiseur-${{ steps.version.outputs.version }}.exe** ci-dessous et double-cliquez dessus.
+            Liasse (anciennement « Anonymiseur ») — lecteur de documents et anonymisation, version v${{ steps.version.outputs.version }}.
+            **Windows** : téléchargez **Installer-Liasse-${{ steps.version.outputs.version }}.exe** ci-dessous et double-cliquez dessus.
+            (« Installer-Anonymiseur-… » est le même fichier, gardé pour la mise à jour automatique des anciennes versions.)
+            **Mac** : **Liasse-${{ steps.version.outputs.version }}-Mac.dmg**.
             Aucun droit administrateur, aucun Python à installer : tout est inclus (modèle français, OCR Tesseract).
 
             **Si l'installateur affiche « Impossible d'exécuter un fichier depuis le dossier temporaire »** (poste protégé) :
-            téléchargez **Anonymiseur-${{ steps.version.outputs.version }}-zip.zip**, faites clic droit > « Extraire tout »,
+            téléchargez **Liasse-${{ steps.version.outputs.version }}-zip.zip**, faites clic droit > « Extraire tout »,
             puis double-cliquez sur **Installer.bat** dans le dossier extrait.
 
   mac:
@@ -167,7 +171,7 @@ jobs:
       - name: Fabrication de l'application
         run: |
           python fabriquer.py
-          app="dist/Anonymiseur.app"
+          app="dist/Liasse.app"
           cp -R tess "$app/Contents/Frameworks/tesseract"
           # signature « ad hoc » (obligatoire sur les Mac à puce Apple pour pouvoir lancer le programme)
           find "$app/Contents/Frameworks/tesseract" -type f \( -name "*.dylib" -o -name tesseract \) \
@@ -179,7 +183,7 @@ jobs:
       - name: Autotest de l'application fabriquée
         run: |
           set +e
-          ./dist/Anonymiseur.app/Contents/MacOS/Anonymiseur --autotest "$PWD/autotest_mac.txt"
+          ./dist/Liasse.app/Contents/MacOS/Liasse --autotest "$PWD/autotest_mac.txt"
           code=$?
           cat autotest_mac.txt
           exit $code
@@ -188,16 +192,16 @@ jobs:
         run: |
           v="${{ steps.version.outputs.version }}"
           mkdir -p dmg sortie
-          cp -R dist/Anonymiseur.app dmg/
+          cp -R dist/Liasse.app dmg/
           ln -s /Applications dmg/Applications
           cp portable/LISEZ-MOI-Mac.txt dmg/ 
-          hdiutil create -volname "Anonymiseur $v" -srcfolder dmg -ov -format UDZO "sortie/Anonymiseur-$v-Mac.dmg"
+          hdiutil create -volname "Liasse $v" -srcfolder dmg -ov -format UDZO "sortie/Liasse-$v-Mac.dmg"
           ls -lh sortie
 
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: Anonymiseur-v${{ steps.version.outputs.version }}-Mac
+          name: Liasse-v${{ steps.version.outputs.version }}-Mac
           path: |
             sortie/*.dmg
             autotest_mac.txt

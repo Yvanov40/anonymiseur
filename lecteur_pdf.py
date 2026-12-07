@@ -31,7 +31,8 @@ STYLE_ICONE = {"souligner": ("underline",), "barrer": ("overstrike",), "ecrire":
 AIDE_OUTILS = {
     "lire": "Lecture. Glissez sur le texte pour le sélectionner (Ctrl+C pour copier, clic droit pour surligner…), "
             "glissez un commentaire, un tampon ou une signature pour le déplacer.",
-    "texte": "Survolez un texte puis cliquez pour le modifier. Pages scannées : le texte est d’abord lu par OCR.",
+    "texte": "Survolez un bloc de texte : clic pour le modifier, glisser pour le déplacer (Maj : une seule ligne). "
+             "Pages scannées : le texte est d’abord lu par OCR.",
     "surligner": "Glissez sur le texte à surligner (sur un scan sans texte : la zone est encadrée).",
     "souligner": "Glissez sur le texte à souligner.",
     "barrer": "Glissez sur le texte à barrer.",
@@ -1933,6 +1934,26 @@ class LecteurPDF(tk.Frame):
                 return l
         return None
 
+    def bloc_sous(self, x, y, ligne_seule=False):
+        """Bloc de texte (paragraphe, élément de liste) sous la souris ; ligne_seule : juste la ligne visée."""
+        i = self.page_en(x, y)
+        if i is None:
+            return None
+        y0, _y1, x0, e = self.positions[i]
+        px_, py_ = (x - x0) / e, (y - y0) / e
+        if self.pdf.est_scannee(i) and i not in self.pdf.ocr:
+            return ("ocr", i)
+        for b in self.pdf.blocs(i):
+            if not (b.rect.x0 - 3 <= px_ <= b.rect.x1 + 3 and b.rect.y0 - 3 <= py_ <= b.rect.y1 + 3):
+                continue
+            if not ligne_seule:
+                return b
+            for k in range(len(b.lignes)):
+                r = b.rect_ligne(k)
+                if r.y0 - 3 <= py_ <= r.y1 + 3:
+                    return E.Bloc(i, [b.lignes[k]])
+        return None
+
     def annotation_sous(self, ex, ey, objets=False):
         """Commentaire sous la souris (le plus récent, dessus, d'abord). objets : seulement ce qui se déplace
         (notes, tampons, images, dessins, formes) — un surlignage laisse sélectionner le texte et suivre les liens."""
@@ -1976,8 +1997,12 @@ class LecteurPDF(tk.Frame):
             return
         if self.outil != "texte":
             return
-        cible = self.ligne_sous(self.toile.canvasx(e.x), self.toile.canvasy(e.y))
-        nouvelle = cible if isinstance(cible, E.Ligne) else None
+        if self.geste:
+            return
+        cible = self.bloc_sous(self.toile.canvasx(e.x), self.toile.canvasy(e.y), bool(e.state & 0x0001))
+        nouvelle = cible if isinstance(cible, E.Bloc) else None
+        if nouvelle is not None and isinstance(self.survol, E.Bloc) and self.survol.rect == nouvelle.rect:
+            nouvelle = self.survol
         if nouvelle is not self.survol:
             self.survol = nouvelle
             self.toile.delete("survol")
@@ -1993,11 +2018,11 @@ class LecteurPDF(tk.Frame):
         point = self.point_page(e.x, e.y)
         outil = self.outil
         if outil == "texte":
-            cible = self.ligne_sous(cx, cy)
+            cible = self.bloc_sous(cx, cy, bool(e.state & 0x0001))
             if isinstance(cible, tuple):
                 return self.lire_scan(cible[1])
-            if cible is not None:
-                self.fenetre_modification(cible)
+            if cible is not None:  # clic : modifier ; glisser : déplacer (décidé au relâchement)
+                self.geste = {"genre": "bloc", "bloc": cible, "x": cx, "y": cy, "bouge": False}
             return
         if point is None:
             if outil == "lire":
@@ -2083,7 +2108,7 @@ class LecteurPDF(tk.Frame):
         cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         c = self.toile
         genre = g["genre"]
-        if genre in ("selection", "marquer", "deplacer") and not g["bouge"]:
+        if genre in ("selection", "marquer", "deplacer", "bloc") and not g["bouge"]:
             if abs(cx - g["x"]) + abs(cy - g["y"]) < 4:
                 return
             g["bouge"] = True
@@ -2096,6 +2121,15 @@ class LecteurPDF(tk.Frame):
             c.delete("trace")
             if genre == "marquer" and not self.selection:  # scan sans texte : zone encadrée
                 c.create_rectangle(g["x"], g["y"], cx, cy, outline=self.th.second, width=2, dash=(4, 2), tags="trace")
+            self._defilement_auto(e)
+        elif genre == "bloc":
+            b = g["bloc"]
+            y0, _, x0, ech = self.positions[b.page]
+            dx, dy = cx - g["x"], cy - g["y"]
+            c.delete("trace")
+            c.create_rectangle(x0 + b.rect.x0 * ech + dx - 3, y0 + b.rect.y0 * ech + dy - 3,
+                               x0 + b.rect.x1 * ech + dx + 3, y0 + b.rect.y1 * ech + dy + 3,
+                               outline=self.th.accent, width=2, dash=(4, 2), tags="trace")
             self._defilement_auto(e)
         elif genre == "deplacer":
             n, rect, *_ = g["annotation"]
@@ -2140,6 +2174,20 @@ class LecteurPDF(tk.Frame):
             return
         cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         genre = g["genre"]
+        if genre == "bloc":
+            b = g["bloc"]
+            if not g["bouge"]:
+                return self.modifier_bloc(b)
+            ech = self.positions[b.page][3]
+            self.statut("Déplacement du bloc…")
+            self.update_idletasks()
+            try:
+                self.pdf.deplacer_bloc(b, (cx - g["x"]) / ech, (cy - g["y"]) / ech)
+            except Exception as erreur:  # noqa: BLE001
+                messagebox.showerror("Lecteur PDF", f"Déplacement impossible : {erreur}", parent=self)
+                return
+            self.apres_modification(page=b.page, message=f"✓ Bloc déplacé — {CMD}Z pour annuler")
+            return
         if genre == "deplacer":
             n, _rect, _type, _contenu, xref = g["annotation"]
             if not g["bouge"]:
@@ -2717,6 +2765,68 @@ class LecteurPDF(tk.Frame):
             etat["minuterie"] = self.after(450, lancer)
         valeur.trace_add("write", changement)
         self._apercu_etat = etat  # pour l'autotest
+
+    def modifier_bloc(self, bloc):
+        """Clic sur un bloc : une ligne d'un seul morceau garde la fenêtre avec aperçu ; sinon tout le bloc."""
+        if len(bloc.lignes) == 1 and len(bloc.lignes[0]) == 1:
+            return self.fenetre_modification(bloc.lignes[0][0])
+        self.fenetre_bloc(bloc)
+
+    def fenetre_bloc(self, bloc):
+        th = self.th
+        f = tk.Toplevel(self)
+        f.title("Modifier le bloc de texte")
+        f.configure(bg=th.fond)
+        f.transient(self.winfo_toplevel())
+        carte = Carte(f, th, marge=10)
+        carte.pack(fill="both", expand=True, padx=px(8), pady=px(8))
+        i = carte.interieur
+        tk.Label(i, text="Modifier le bloc de texte", bg=th.carte, fg=th.texte, font=th.f(12, "bold"),
+                 anchor="w").pack(fill="x")
+        if bloc.scan:
+            info = ("Page scannée : une ligne du champ = une ligne du bloc (même nombre de lignes) ; seuls les mots "
+                    "changés sont réécrits avec les lettres de la page. Pour faire de la place, glissez le bloc "
+                    "suivant plus bas.")
+        else:
+            info = ("Une ligne du champ = une ligne du bloc, dans sa police d’origine. Des lignes en plus sont "
+                    "ajoutées dessous, avec le même interligne.")
+        tk.Label(i, text=info, bg=th.carte, fg=th.discret, font=th.f(9), anchor="w", justify="left",
+                 wraplength=px(560)).pack(fill="x", pady=(0, px(8)))
+        largeur = max(40, min(78, max(len(t) for t in bloc.texte.split("\n")) + 2))
+        champ = tk.Text(i, width=largeur, height=min(14, len(bloc.lignes) + 1), bg=th.carte_haute, fg=th.texte,
+                        relief="flat", insertbackground=th.texte, font=th.f(10), highlightthickness=1, wrap="none",
+                        highlightbackground=th.bordure, highlightcolor=th.accent, undo=True, padx=px(6), pady=px(6))
+        champ.insert("1.0", bloc.texte)
+        champ.pack(fill="both", expand=True)
+        champ.focus_set()
+        boutons = tk.Frame(i, bg=th.carte)
+        boutons.pack(fill="x", pady=(px(10), 0))
+
+        def valider(evenement=None):
+            nouveau = champ.get("1.0", "end-1c")
+            f.destroy()
+            if nouveau == bloc.texte:
+                return
+            if bloc.scan:
+                self.statut("Modification du scan : lecture des lettres de la page…")
+                self.update_idletasks()
+            try:
+                explication = self.pdf.remplacer_bloc(bloc, nouveau)
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror("Lecteur PDF", f"Modification impossible : {e}", parent=self)
+                return
+            self.apres_modification(page=bloc.page, message=f"✓ Bloc modifié — {explication}")
+            return "break"
+        Bouton(boutons, th, "Remplacer", valider, "plein").pack(side="right")
+        Bouton(boutons, th, "Annuler", f.destroy, "fantome").pack(side="right", padx=(0, px(6)))
+        tk.Label(boutons, text=f"{CMD}Entrée pour valider", bg=th.carte, fg=th.discret, font=th.f(9)).pack(
+            side="left")
+        for seq in ("<Control-Return>",) + (("<Command-Return>",) if MAC else ()):
+            champ.bind(seq, valider)
+        f.bind("<Escape>", lambda e: f.destroy())
+        f.update_idletasks()
+        x = self.winfo_rootx() + max(0, (self.winfo_width() - f.winfo_reqwidth()) // 2)
+        f.geometry(f"+{x}+{self.winfo_rooty() + px(120)}")
 
     def fenetre_modification(self, ligne):
         th = self.th

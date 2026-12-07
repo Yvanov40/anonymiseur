@@ -10,7 +10,8 @@ PAQUETS = ["spacy", "fr_core_news_md", "thinc", "srsly", "spacy_legacy", "spacy_
            "pptx", "docx", "openpyxl"]
 if sys.platform in ("win32", "darwin"):
     PAQUETS.append("tkinterdnd2")  # le hook officiel de PyInstaller copie aussi les binaires tkdnd
-args = ["lancer.py", "--name", "Anonymiseur", "--onedir", "--noconfirm", "--clean",
+NOM = "Liasse" if sys.platform == "darwin" else "Anonymiseur"  # Windows : nom interne du programme gardé
+args = ["lancer.py", "--name", NOM, "--onedir", "--noconfirm", "--clean",
         "--hidden-import", "autotest", "--hidden-import", "interface", "--hidden-import", "anonymiser",
         "--hidden-import", "echelle",
         "--hidden-import", "presse_papiers", "--hidden-import", "version",
@@ -36,14 +37,15 @@ if sys.platform == "win32":
 PyInstaller.__main__.run(args)
 
 if sys.platform == "darwin":
-    # Lecteur PDF : le Finder propose l'Anonymiseur pour ouvrir les PDF (« Ouvrir avec », lecteur par défaut)
+    # Lecteur PDF : le Finder propose Liasse pour ouvrir les PDF (« Ouvrir avec », lecteur par défaut)
     import plistlib
     from pathlib import Path
-    info = Path("dist/Anonymiseur.app/Contents/Info.plist")
+    info = Path(f"dist/{NOM}.app/Contents/Info.plist")
     donnees = plistlib.loads(info.read_bytes())
     donnees["CFBundleDocumentTypes"] = [{
         "CFBundleTypeName": "Document PDF", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Alternate",
         "LSItemContentTypes": ["com.adobe.pdf"], "CFBundleTypeExtensions": ["pdf"]}]
     donnees["NSHighResolutionCapable"] = True
+    donnees["CFBundleDisplayName"] = donnees["CFBundleName"] = "Liasse"
     info.write_bytes(plistlib.dumps(donnees))
     print("Info.plist : PDF déclarés")

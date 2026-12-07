@@ -787,7 +787,7 @@ class Espace(tk.Frame):
         if self.vide or self.occupe:
             return
         if confirmer and self.session.modifie and not messagebox.askyesno(
-                "Anonymiseur", "Des corrections n’ont pas été exportées. Tout fermer quand même ?", parent=self):
+                "Liasse", "Des corrections n’ont pas été exportées. Tout fermer quand même ?", parent=self):
             return
         for d in self.affichage:
             d.close()

@@ -18,7 +18,7 @@ from pathlib import Path
 DEPOT = "Yvanov40/anonymiseur"
 API = f"https://api.github.com/repos/{DEPOT}/releases/latest"
 PAGE = f"https://github.com/{DEPOT}/releases/latest"
-AGENT = "Anonymiseur-mise-a-jour"
+AGENT = "Liasse-mise-a-jour"
 
 
 def numero(texte):
@@ -51,9 +51,11 @@ def _ouvrir(url, timeout):
 
 def fichier_pour_ce_systeme(fichiers):
     """Le fichier d'installation qui convient à cet ordinateur parmi ceux de la publication."""
-    for f in fichiers:
+    # Windows : « Installer-Liasse-NN.exe » (la copie « Installer-Anonymiseur-NN.exe » ne sert qu'aux versions
+    # installées avant le changement de nom)
+    for f in sorted(fichiers, key=lambda f: "Liasse" not in f.get("name", "")):
         nom = f.get("name", "")
-        if sys.platform.startswith("win") and re.fullmatch(r"Installer-Anonymiseur-\d+\.exe", nom):
+        if sys.platform.startswith("win") and re.fullmatch(r"Installer-(Liasse|Anonymiseur)-\d+\.exe", nom):
             return f
         if sys.platform == "darwin" and nom.endswith("-Mac.dmg"):
             return f

@@ -60,7 +60,7 @@ class ElementRail(tk.Label):
             self.commande(self) if self.avec_widget else self.commande()
         except Exception as erreur:  # noqa: BLE001
             from tkinter import messagebox
-            messagebox.showerror("Anonymiseur", f"Action impossible : {erreur}", parent=self)
+            messagebox.showerror("Liasse", f"Action impossible : {erreur}", parent=self)
 
     def activer(self, actif=True):
         self.actif = actif
@@ -237,7 +237,7 @@ class Application:
         self.racine = TkinterDnD.Tk() if GLISSER_OK else tk.Tk()
         from version import NUMERO
         self.numero = NUMERO
-        self.racine.title(f"Anonymiseur {NUMERO}")
+        self.racine.title(f"Liasse {NUMERO}")
         echelle.adapter(self.racine)
         self.reglages = theme.charger()
         self.th = theme.Theme(self.reglages, self.racine)
@@ -490,7 +490,7 @@ class Application:
             self._degrade = theme.photo(theme.image_degrade(l, h, th.bandeau_haut, th.bandeau_bas))
             c.create_image(0, 0, image=self._degrade, anchor="nw")
             blanc = th.sur_bandeau
-            c.create_text(px(20), px(10), text="Anonymiseur", anchor="nw", fill=blanc, font=th.f(18, "bold"))
+            c.create_text(px(20), px(10), text="Liasse", anchor="nw", fill=blanc, font=th.f(18, "bold"))
             c.create_text(px(21), h - px(10), anchor="sw", fill=theme.melange(blanc, th.bandeau_haut, 0.25),
                           font=th.f(9), text="Lecteur de documents et anonymisation · tout reste sur cet ordinateur, "
                                              "rien n’est envoyé sur Internet.")
@@ -549,7 +549,7 @@ class Application:
         import json
         if any(d.modifie for d in self.documents_pdf):
             from tkinter import messagebox
-            if not messagebox.askyesno("Anonymiseur", "Un PDF ouvert dans le Lecteur PDF a des modifications non "
+            if not messagebox.askyesno("Liasse", "Un PDF ouvert dans le Lecteur PDF a des modifications non "
                                                       "enregistrées. Quitter quand même ?"):
                 return
         try:
@@ -977,7 +977,7 @@ class Application:
         le fichier)."""
         for d in self.documents_pdf:
             if d.modifie and not getattr(d, "converti_depuis", None):
-                if messagebox.askyesno("Anonymiseur", f"« {d.chemin.name} » a des modifications : les enregistrer "
+                if messagebox.askyesno("Liasse", f"« {d.chemin.name} » a des modifications : les enregistrer "
                                                       "avant de l’anonymiser ?", parent=self.racine):
                     self.lecteur_pdf.enregistrer(d)
         self.afficher_onglet("anonymiser")
@@ -1241,12 +1241,13 @@ class Application:
             self.ecrire(f"✗ Installation impossible ({e}). Le fichier est ici : {chemin}")
             return
         if resultat == "installation":
-            self.maj_progression = "Installation en cours : l’Anonymiseur va se fermer puis se rouvrir tout seul."
+            self.maj_progression = "Installation en cours : Liasse va se fermer puis se rouvrir tout seul."
             self.afficher_banniere_maj()
             self.racine.after(1500, self.quitter)
         else:
-            self.maj_progression = (f"Image disque ouverte ({Path(chemin).name}) : glissez l’Anonymiseur dans "
-                                    "Applications pour remplacer l’ancienne version, puis rouvrez-le.")
+            self.maj_progression = (f"Image disque ouverte ({Path(chemin).name}) : glissez Liasse dans "
+                                    "Applications (l’ancienne application « Anonymiseur » peut ensuite aller à la "
+                                    "corbeille), puis ouvrez Liasse.")
             self.afficher_banniere_maj()
 
     # ------------------------------------------------------------ personnaliser
@@ -1263,7 +1264,7 @@ class Application:
             self.panneau.destroy()
         th = self.th
         p = self.panneau = tk.Toplevel(self.racine)
-        p.title("Personnaliser l’Anonymiseur")
+        p.title("Personnaliser Liasse")
         p.configure(bg=th.fond)
         p.transient(self.racine)
         p.resizable(False, True)

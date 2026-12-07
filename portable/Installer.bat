@@ -1,10 +1,10 @@
 @echo off
-rem Installation de l'Anonymiseur pour votre compte, sans droits administrateur.
+rem Installation de Liasse pour votre compte, sans droits administrateur.
 rem Aucun programme n'est lance depuis le dossier temporaire de Windows.
 cd /d "%~dp0"
 set "DEST=%LOCALAPPDATA%\Programs\Anonymiseur"
 echo.
-echo  ===== Installation de l'Anonymiseur =====
+echo  ===== Installation de Liasse =====
 echo.
 if not exist "%~dp0Anonymiseur\Anonymiseur.exe" goto zip
 taskkill /im Anonymiseur.exe /f >nul 2>nul
@@ -21,13 +21,13 @@ if errorlevel 8 goto erreur
 copy /y "%~dp0Desinstaller.bat" "%DEST%\Desinstaller.bat" >nul
 
 echo  Creation des raccourcis (menu Demarrer et Bureau)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath $env:LOCALAPPDATA\Programs\Anonymiseur -Recurse -File | Unblock-File -ErrorAction SilentlyContinue; $s = New-Object -ComObject WScript.Shell; foreach ($d in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { $l = $s.CreateShortcut((Join-Path $d 'Anonymiseur.lnk')); $l.TargetPath = \"$env:LOCALAPPDATA\Programs\Anonymiseur\Anonymiseur.exe\"; $l.WorkingDirectory = \"$env:LOCALAPPDATA\Programs\Anonymiseur\"; $l.Save() }" >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath $env:LOCALAPPDATA\Programs\Anonymiseur -Recurse -File | Unblock-File -ErrorAction SilentlyContinue; $s = New-Object -ComObject WScript.Shell; foreach ($d in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop'))) { Remove-Item -LiteralPath (Join-Path $d 'Anonymiseur.lnk') -ErrorAction SilentlyContinue; $l = $s.CreateShortcut((Join-Path $d 'Liasse.lnk')); $l.TargetPath = \"$env:LOCALAPPDATA\Programs\Anonymiseur\Anonymiseur.exe\"; $l.WorkingDirectory = \"$env:LOCALAPPDATA\Programs\Anonymiseur\"; $l.Save() }" >nul 2>nul
 if errorlevel 1 (
   echo  Raccourcis non crees : lancez directement
   echo  %DEST%\Anonymiseur.exe
 )
 echo.
-echo  Installation terminee. L'Anonymiseur va s'ouvrir.
+echo  Installation terminee. Liasse va s'ouvrir.
 echo  Vous pouvez ensuite supprimer ce dossier et le fichier zip telecharge.
 echo.
 start "" "%DEST%\Anonymiseur.exe"

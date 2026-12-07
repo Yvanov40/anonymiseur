@@ -105,6 +105,93 @@ class Ligne:
         self.scan, self.mots = scan, mots or []
 
 
+PUCES = "•·▪◦‣-–—*●○■□►"
+
+
+class Bloc:
+    """Bloc de texte (paragraphe, élément de liste) : des lignes qui se suivent, chacune faite d'un ou plusieurs
+    morceaux (Ligne). Se modifie d'un coup et se déplace."""
+
+    def __init__(self, page, lignes):
+        self.page, self.lignes = page, lignes  # [[Ligne, …] par ligne à l'écran]
+        self.rect = pymupdf.Rect(lignes[0][0].rect)
+        for ligne in lignes:
+            for morceau in ligne:
+                self.rect |= morceau.rect
+        self.scan = lignes[0][0].scan
+
+    @staticmethod
+    def texte_ligne(ligne):
+        if len(ligne) == 1:
+            return ligne[0].texte
+        texte = ""
+        for avant, morceau in zip([None] + ligne[:-1], ligne):
+            if avant is not None and not texte.endswith(" ") and not morceau.texte.startswith(" ") and \
+                    morceau.rect.x0 - avant.rect.x1 > morceau.rect.height * 0.15:
+                texte += " "
+            texte += morceau.texte
+        return texte
+
+    @property
+    def texte(self):
+        return "\n".join(self.texte_ligne(l) for l in self.lignes)
+
+    def rect_ligne(self, i):
+        r = pymupdf.Rect(self.lignes[i][0].rect)
+        for morceau in self.lignes[i][1:]:
+            r |= morceau.rect
+        return r
+
+
+def lignes_ecran(morceaux):
+    """Morceaux de texte regroupés par ligne à l'écran (même hauteur, côte à côte), de haut en bas."""
+    lignes = []
+    for m in sorted(morceaux, key=lambda m: (m.rect.y0 + m.rect.y1) / 2):
+        for ligne in lignes:
+            r = ligne[-1].rect
+            commun = min(r.y1, m.rect.y1) - max(r.y0, m.rect.y0)
+            if commun > 0.5 * min(r.height, m.rect.height) and \
+                    m.rect.x0 - max(x.rect.x1 for x in ligne) < 3 * max(r.height, m.rect.height):
+                ligne.append(m)
+                break
+        else:
+            lignes.append([m])
+    for ligne in lignes:
+        ligne.sort(key=lambda m: m.rect.x0)
+    return sorted(lignes, key=lambda l: (min(m.rect.y0 for m in l), l[0].rect.x0))
+
+
+def blocs_de(page, morceaux):
+    """Paragraphes : lignes qui se suivent de près dans la même colonne ; une puce ou une numérotation commence
+    un nouveau bloc (chaque élément d'une liste se déplace seul)."""
+    blocs = []
+    for ligne in lignes_ecran(morceaux):
+        r = pymupdf.Rect(ligne[0].rect)
+        for m in ligne[1:]:
+            r |= m.rect
+        texte = Bloc.texte_ligne(ligne).lstrip()
+        puce = bool(texte) and (texte[0] in PUCES or re.match(r"^(\d{1,2}|[a-z])[.)]\s", texte) is not None)
+        if ligne[0].mots:  # scan : petite tache isolée en tête de ligne (puce lue « + », « . », « e »…)
+            x0, y0, x1, y1, mot = ligne[0].mots[0][:5]
+            puce = puce or (len(mot) <= 2 and max(x1 - x0, y1 - y0) < 0.45 * r.height
+                            and len(ligne[0].mots) > 1)
+        cible = None
+        for bloc in reversed(blocs[-4:]):
+            b = bloc.rect_ligne(len(bloc.lignes) - 1)
+            ecart = r.y0 - b.y1
+            if (not puce and -0.3 * b.height < ecart < 0.75 * max(b.height, r.height)
+                    and min(r.x1, bloc.rect.x1) - max(r.x0, bloc.rect.x0) > 0
+                    and 0.6 < r.height / max(1e-3, b.height) < 1.6):
+                cible = bloc
+                break
+        if cible is None:
+            blocs.append(Bloc(page, [ligne]))
+        else:
+            cible.lignes.append(ligne)
+            cible.rect |= r
+    return blocs
+
+
 class MotDePasseRequis(ValueError):
     """Le PDF est protégé : il faut son mot de passe pour l'ouvrir."""
 
@@ -346,6 +433,175 @@ class DocumentPDF:
         self.modifie = True
         return explication
 
+    def blocs(self, n):
+        """Blocs de texte de la page (paragraphes, éléments de liste)."""
+        return blocs_de(n, self.lignes(n))
+
+    def remplacer_bloc(self, bloc, nouveau):
+        """Nouveau texte d'un bloc (une ligne de texte par ligne du bloc ; des lignes en plus sont ajoutées
+        dessous sur une page numérique). Renvoie l'explication."""
+        nouvelles = nouveau.split("\n")
+        while len(nouvelles) > len(bloc.lignes) and not nouvelles[-1].strip():
+            nouvelles.pop()
+        if bloc.scan and len(nouvelles) > len(bloc.lignes):
+            raise ValueError("sur une page scannée, le bloc garde son nombre de lignes : écrivez la suite dans les "
+                             "lignes existantes, ou déplacez le bloc suivant pour faire de la place")
+        explications = []
+        for i, ligne in enumerate(bloc.lignes):
+            texte = nouvelles[i] if i < len(nouvelles) else ""
+            if texte == Bloc.texte_ligne(ligne):
+                continue
+            explications.append(self._remplacer_ligne_ecran(ligne, texte))
+        if len(nouvelles) > len(bloc.lignes):  # lignes ajoutées sous le bloc, même police, même interligne
+            derniere = bloc.lignes[-1][0]
+            pas = (bloc.rect_ligne(len(bloc.lignes) - 1).y0 - bloc.rect_ligne(0).y0) / (len(bloc.lignes) - 1) \
+                if len(bloc.lignes) > 1 else derniere.taille * 1.2
+            page = self.doc[bloc.page]
+            for k, texte in enumerate(nouvelles[len(bloc.lignes):], start=1):
+                if not texte.strip():
+                    continue
+                nom, tampon, explication = self.police_pour(derniere, texte)
+                if tampon is not None:
+                    page.insert_font(fontname=nom, fontbuffer=tampon)
+                x = bloc.lignes[-1][0].origine[0]
+                page.insert_text(pymupdf.Point(x, derniere.origine[1] + pas * k), texte, fontname=nom,
+                                 fontsize=derniere.taille, color=derniere.couleur)
+                explications.append(explication)
+            self._lignes.pop(bloc.page, None)
+            self.modifie = True
+        if not explications:
+            return "texte inchangé"
+        return explications[0] if len(set(explications)) == 1 else "; ".join(dict.fromkeys(explications))
+
+    def _remplacer_ligne_ecran(self, ligne, texte):
+        """Une ligne à l'écran faite de plusieurs morceaux (gras, italique…) : seuls les morceaux qui changent
+        sont réécrits, dans la police du premier d'entre eux."""
+        if len(ligne) == 1:
+            return self.remplacer(ligne[0], texte)
+        textes = [m.texte for m in ligne]
+        debut = 0
+        prefixe = ""
+        while debut < len(ligne) - 1 and texte.startswith(prefixe + textes[debut]):
+            prefixe += textes[debut]
+            debut += 1
+        fin = len(ligne)
+        suffixe = ""
+        while fin - 1 > debut and texte[len(prefixe):].endswith(textes[fin - 1] + suffixe):
+            suffixe = textes[fin - 1] + suffixe
+            fin -= 1
+        milieu = texte[len(prefixe):len(texte) - len(suffixe)]
+        premier = ligne[debut]
+        if fin - debut > 1:  # plusieurs morceaux remplacés : effacés, puis le texte écrit dans le premier
+            page = self.doc[premier.page]
+            for m in ligne[debut + 1:fin]:
+                page.add_redact_annot(pymupdf.Rect(m.rect) + (0.2, 0.5, -0.2, -0.5))
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                                  text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        return self.remplacer(premier, milieu)
+
+    def deplacer_bloc(self, bloc, dx, dy):
+        """Déplace un bloc de texte de (dx, dy) points sur sa page. Page numérique : le texte garde sa police
+        (il reste sélectionnable et cherchable) ; page scannée : l'encre est déplacée et le papier refait."""
+        if abs(dx) < 0.5 and abs(dy) < 0.5:
+            return "bloc laissé en place"
+        if bloc.scan:
+            self._deplacer_scan(bloc, dx, dy)
+        else:
+            self._deplacer_numerique(bloc, dx, dy)
+        self.modifie = True
+        return "bloc déplacé"
+
+    def _deplacer_numerique(self, bloc, dx, dy):
+        page = self.doc[bloc.page]
+        if page.rotation:
+            raise ValueError("page pivotée : remettez-la droite avant de déplacer du texte")
+        cadre = pymupdf.Rect(bloc.rect) + (-1, -1, 1, 1)
+        dans_bloc = {id(m) for ligne in bloc.lignes for m in ligne}
+        # copie de la page réduite au texte du bloc (ni images, ni traits, ni autre texte)
+        copie = pymupdf.open()
+        copie.insert_pdf(self.doc, from_page=bloc.page, to_page=bloc.page, annots=False)
+        cp = copie[0]
+        autres = [m for m in self.lignes(bloc.page) if id(m) not in dans_bloc and m.rect.intersects(cadre)]
+        if autres:
+            for m in autres:
+                cp.add_redact_annot(pymupdf.Rect(m.rect) + (0.2, 0.5, -0.2, -0.5), fill=False)
+            cp.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                                text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        cp.add_redact_annot(cp.rect, fill=False)
+        cp.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
+                            graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
+                            text=pymupdf.PDF_REDACT_TEXT_NONE)
+        # le texte du bloc quitte sa place (images et dessins autour gardés)…
+        for ligne in bloc.lignes:
+            for m in ligne:
+                page.add_redact_annot(pymupdf.Rect(m.rect) + (0.2, 0.5, -0.2, -0.5))
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                              text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        # … et revient, intact, à la nouvelle place
+        page.show_pdf_page(cadre + (dx, dy, dx, dy), copie, 0, clip=cadre, keep_proportion=False)
+        copie.close()
+        self._lignes.pop(bloc.page, None)
+        self._mots.pop(bloc.page, None)
+
+    def _deplacer_scan(self, bloc, dx, dy):
+        import numpy as np
+        from PIL import Image
+        n = bloc.page
+        xref, cadre, image, qualite = self._image_scan(n)
+        kx, ky = image.width / cadre.width, image.height / cadre.height
+
+        def en_pixels(r, marge=2):
+            return (max(0, int((r.x0 - cadre.x0) * kx) - marge), max(0, int((r.y0 - cadre.y0) * ky) - marge),
+                    min(image.width, int((r.x1 - cadre.x0) * kx) + marge + 1),
+                    min(image.height, int((r.y1 - cadre.y0) * ky) + marge + 1))
+        boite = en_pixels(bloc.rect, 3)
+        morceau = image.crop(boite)
+        fond, encre = couleurs_fond_encre(morceau)
+        f, e = sum(fond) / 3, sum(encre) / 3
+        gris = np.asarray(morceau.convert("L"), dtype=np.float32)
+        # encre seule (avec son anti-crénelage) : le papier du bloc ne recouvre pas celui de la nouvelle place
+        alpha = np.clip((f - 6 - gris) / max(8.0, f - 6 - e), 0, 1)
+        masque = np.zeros_like(alpha)  # rien que les lignes du bloc (pas un bout de la ligne voisine)
+        for i in range(len(bloc.lignes)):
+            x0, y0, x1, y1 = en_pixels(bloc.rect_ligne(i), 3)
+            masque[max(0, y0 - boite[1]):y1 - boite[1], max(0, x0 - boite[0]):x1 - boite[0]] = 1
+        alpha *= masque
+        for i in range(len(bloc.lignes)):  # ancienne place : papier refait ligne par ligne
+            effacer(image, en_pixels(bloc.rect_ligne(i), 2), fond, encre)
+        bx, by = boite[0] + round(dx * kx), boite[1] + round(dy * ky)
+        # partie qui sort de l'image coupée
+        sx0, sy0 = max(0, -bx), max(0, -by)
+        sx1 = min(morceau.width, image.width - bx)
+        sy1 = min(morceau.height, image.height - by)
+        if sx1 > sx0 and sy1 > sy0:
+            dest_boite = (bx + sx0, by + sy0, bx + sx1, by + sy1)
+            dest = np.asarray(image.crop(dest_boite).convert("RGB"), dtype=np.float32)
+            src = np.asarray(morceau.convert("RGB"), dtype=np.float32)[sy0:sy1, sx0:sx1]
+            a = alpha[sy0:sy1, sx0:sx1, None]
+            resultat = dest * (1 - a) + np.minimum(src, dest) * a
+            image.paste(Image.fromarray(np.clip(resultat + 0.5, 0, 255).astype(np.uint8)), dest_boite[:2])
+        self._ecrire_scan(xref, image, qualite)
+        # le texte lu par OCR suit le bloc (pas de nouvelle lecture) ; les lettres découpées sont relues au besoin
+        if n in self.ocr:
+            for ligne in bloc.lignes:
+                for m in ligne:
+                    m.rect = m.rect + (dx, dy, dx, dy)
+                    m.origine = (m.origine[0] + dx, m.origine[1] + dy)
+                    m.mots = [(a + dx, b + dy, c + dx, d + dy, t) for a, b, c, d, t in m.mots]
+            self.ocr[n] = sorted(self.ocr[n], key=lambda l: (round(l.rect.y0), l.rect.x0))
+        self._banques.pop(n, None)
+
+    def _ecrire_scan(self, xref, image, qualite):
+        """L'image modifiée remplace celle de la page (même xref : ordre d'affichage et modifications suivantes
+        gardés)."""
+        rgb = image.convert("RGB")
+        self.doc.update_stream(xref, rgb.tobytes(), compress=True)
+        for cle, valeur in (("Width", str(rgb.width)), ("Height", str(rgb.height)), ("ColorSpace", "/DeviceRGB"),
+                            ("BitsPerComponent", "8"), ("Filter", "/FlateDecode"), ("DecodeParms", "null"),
+                            ("Decode", "null"), ("SMask", "null"), ("Mask", "null"), ("ImageMask", "null"),
+                            ("AnonymiseurJPEG", str(qualite) if qualite else "null")):
+            self.doc.xref_set_key(xref, cle, valeur)
+
     def _image_scan(self, n):
         """(xref, cadre, image RVB, qualité JPEG d'origine) de l'image principale d'une page scannée."""
         from PIL import Image
@@ -443,13 +699,7 @@ class DocumentPDF:
                     min(image.height, boite[3] + marge))
             return avant_modif.crop(zone), image.crop(zone), explication
         # l'image est réécrite à sa place (même xref) : modifications successives et ordre d'affichage gardés
-        rgb = image.convert("RGB")
-        self.doc.update_stream(xref, rgb.tobytes(), compress=True)
-        for cle, valeur in (("Width", str(rgb.width)), ("Height", str(rgb.height)), ("ColorSpace", "/DeviceRGB"),
-                            ("BitsPerComponent", "8"), ("Filter", "/FlateDecode"), ("DecodeParms", "null"),
-                            ("Decode", "null"), ("SMask", "null"), ("Mask", "null"), ("ImageMask", "null"),
-                            ("AnonymiseurJPEG", str(qualite) if qualite else "null")):
-            self.doc.xref_set_key(xref, cle, valeur)
+        self._ecrire_scan(xref, image, qualite)
         self.ocr.pop(ligne.page, None)  # relecture OCR de la page à la prochaine demande
         if banque is not None and cible is not None:  # les mots de cette ligne ont bougé : découpe oubliée
             rang = banque.lignes.index(cible)
@@ -716,7 +966,7 @@ class DocumentPDF:
         """[(rect, type, contenu, xref)] des commentaires de la page n."""
         return [(a.rect, a.type[1], a.info.get("content", ""), a.xref) for a in self.doc[n].annots() or []]
 
-    def ajouter_note(self, n, x, y, texte, auteur="Anonymiseur"):
+    def ajouter_note(self, n, x, y, texte, auteur="Liasse"):
         a = self.doc[n].add_text_annot(pymupdf.Point(x, y), texte, icon="Comment")
         a.set_info(title=auteur, content=texte)
         a.set_colors(stroke=(1, 0.78, 0.1))
@@ -843,7 +1093,7 @@ class DocumentPDF:
         a = self.doc[n].add_ink_annot(traits)
         a.set_colors(stroke=couleur)
         a.set_border(width=epaisseur)
-        a.set_info(title="Anonymiseur")
+        a.set_info(title="Liasse")
         a.update()
         self.modifie = True
         return a.xref
@@ -865,7 +1115,7 @@ class DocumentPDF:
             a = page.add_circle_annot(rect) if genre == "cercle" else page.add_rect_annot(rect)
             a.set_colors(stroke=couleur)
         a.set_border(width=epaisseur)
-        a.set_info(title="Anonymiseur")
+        a.set_info(title="Liasse")
         a.update()
         self.modifie = True
         return a.xref
@@ -878,7 +1128,7 @@ class DocumentPDF:
         # sans « rich text », le cadre prend la couleur du texte
         a = page.add_freetext_annot(rect, texte, fontsize=taille, fontname="helv", text_color=couleur,
                                     border_width=2, align=pymupdf.TEXT_ALIGN_CENTER)
-        a.set_info(title="Anonymiseur", subject="Tampon")
+        a.set_info(title="Liasse", subject="Tampon")
         a.update()
         self.modifie = True
         return a.xref
@@ -888,7 +1138,7 @@ class DocumentPDF:
         if not isinstance(image, (bytes, bytearray)):
             image = Path(image).read_bytes()
         a = self.doc[n].add_stamp_annot(pymupdf.Rect(rect), stamp=bytes(image))
-        a.set_info(title="Anonymiseur", subject=sujet)
+        a.set_info(title="Liasse", subject=sujet)
         a.update()
         self.modifie = True
         return a.xref
@@ -1096,7 +1346,7 @@ class DocumentPDF:
 
 # ------------------------------------------------------------------ annuler : un état gardé avant chaque modification
 
-MODIFICATIONS = ("remplacer", "pivoter", "supprimer_page", "deplacer_page", "ajouter_pdf", "copier_page_de",
+MODIFICATIONS = ("remplacer", "remplacer_bloc", "deplacer_bloc", "pivoter", "supprimer_page", "deplacer_page", "ajouter_pdf", "copier_page_de",
                  "page_blanche", "fractionner", "inserer_espace", "ajouter_champ", "changer_valeur", "modifier_champ",
                  "supprimer_champ", "ajouter_note", "surligner", "texte_libre", "modifier_annotation",
                  "supprimer_annotation", "rendre_cherchable", "marquer_texte", "marquer_selection", "ajouter_dessin", "ajouter_forme",

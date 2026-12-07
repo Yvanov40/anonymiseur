@@ -1,17 +1,19 @@
-# Anonymiseur
+# Liasse
 
-Anonymise et caviarde des documents (PDF, Word, Excel, PowerPoint, images, texte) **entièrement en local** :
-aucun fichier n'est envoyé sur Internet.
+*(anciennement « Anonymiseur »)*
+
+Lecteur de documents (PDF, Word, Excel, PowerPoint, images, texte) qui sait aussi les modifier, les organiser et
+les **anonymiser**, **entièrement en local** : aucun fichier n'est envoyé sur Internet.
 
 ## Installer (Windows)
 
-1. Ouvrez la page **Releases** de ce dépôt et téléchargez `Installer-Anonymiseur-XX.exe`.
+1. Ouvrez la page **Releases** de ce dépôt et téléchargez `Installer-Liasse-XX.exe`.
 2. Double-cliquez dessus. Aucun droit administrateur ni Python n'est nécessaire : le modèle français
    et l'OCR (Tesseract) sont inclus.
 3. Au premier lancement, Windows peut afficher « Windows a protégé votre ordinateur » (l'installateur
    n'est pas signé) : cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
 
-L'Anonymiseur apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous l'avez choisi).
+Liasse apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous l'avez choisi).
 
 
 ## Une seule fenêtre : déposer, relire, exporter
@@ -62,8 +64,8 @@ repliable avec ses pages (case **Tout replier**, ✕ pour fermer), ou ses **sign
 renommer, supprimer, clic pour y aller). Recherche, imprimer, enregistrer, ☰ **Menu** (Fichier, Édition,
 Document, Affichage, Aller à).
 
-**Lecteur PDF par défaut** : à l'installation, case « Proposer l'Anonymiseur pour ouvrir les PDF » (cochée) ; ensuite
-☰ Menu > ★ *Faire de l'Anonymiseur mon lecteur PDF par défaut* (Windows : choisir « Anonymiseur » puis
+**Lecteur PDF par défaut** : à l'installation, case « Proposer Liasse pour ouvrir les PDF » (cochée) ; ensuite
+Document > ★ *Lecteur PDF par défaut* (Windows : choisir « Liasse » puis
 « Toujours » dans la fenêtre de Windows ; Mac : fait directement). Un PDF ouvert depuis l'Explorateur ou le
 Finder s'ouvre **dans la fenêtre déjà ouverte** (une seule fenêtre), à la page où on l'avait laissé ;
 « Imprimer » du clic droit de Windows passe par la boîte d'impression habituelle.
@@ -109,7 +111,7 @@ Finder s'ouvre **dans la fenêtre déjà ouverte** (une seule fenêtre), à la p
   formules suivent) utilisable dans des formules à la française : `=SI(C1=0;SOMME(C2;C3);0)`, `=C2*C3`,
   `=SOMME(C1:C4)`, `=SI(ET(C1;C4>100);"Oui";"Non")`, `=ARRONDI(C2/3;1)&" €"`. Fonctions : SI, SOMME, PRODUIT,
   MOYENNE, MIN, MAX, ET, OU, NON, ABS, ARRONDI, ESTVIDE, CONCAT (noms anglais acceptés). Le calcul se fait dans
-  l'Anonymiseur **et** dans Acrobat ou tout lecteur qui calcule les formulaires (la formule y est traduite).
+  Liasse **et** dans Acrobat ou tout lecteur qui calcule les formulaires (la formule y est traduite).
   En mode Lire : clic sur une case pour la cocher, sur une cellule pour la remplir.
 
 **Modifier le texte** (police d'origine conservée) : survolez une ligne et cliquez.
@@ -130,7 +132,7 @@ Bouton **⚙ Personnaliser** (en haut à droite) : mode clair, sombre ou comme l
 couleur au choix ; police moderne ou élégante (Garamond) ; taille du texte ; angles droits ou arrondis ;
 ombres. Les changements s'appliquent tout de suite et sont gardés (`%APPDATA%\Anonymiseur\apparence.json`).
 
-**Mises à jour intégrées** : au démarrage, l'Anonymiseur demande à la page Releases s'il existe une version
+**Mises à jour intégrées** : au démarrage, Liasse demande à la page Releases s'il existe une version
 plus récente (seule cette question est posée : aucun document ni aucune donnée n'est envoyé ; désactivable
 dans Personnaliser). Si oui, une bannière propose « Télécharger et installer » : le fichier est téléchargé,
 son empreinte SHA-256 vérifiée, puis installé par-dessus (Windows : l'application se ferme et se rouvre ;

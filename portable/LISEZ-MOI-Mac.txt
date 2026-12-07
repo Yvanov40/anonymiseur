@@ -1,16 +1,18 @@
-﻿ANONYMISEUR — Mac
-=================
+﻿LIASSE (anciennement Anonymiseur) — Mac
+========================================
 
 Installation
-1. Faites glisser « Anonymiseur » sur le dossier « Applications » (dans cette fenêtre).
+1. Faites glisser « Liasse » sur le dossier « Applications » (dans cette fenêtre).
+   Mise à jour depuis « Anonymiseur » : l'ancienne application peut ensuite aller à la corbeille
+   (vos réglages sont gardés).
 2. Premier lancement : l'application n'est pas signée par Apple, macOS la bloque
    une première fois (« Apple n'a pas pu confirmer… »). Cliquez sur « Terminé »,
    puis ouvrez Réglages Système > Confidentialité et sécurité, descendez jusqu'à
-   « Anonymiseur a été bloqué » et cliquez sur « Ouvrir quand même ».
+   « Liasse a été bloqué » et cliquez sur « Ouvrir quand même ».
    Ce n'est à faire qu'une seule fois.
 
 Utilisation : comme sur Windows. Glissez vos documents dans la zone, ou copiez-les
-dans le Finder (⌘C) puis collez-les dans l'Anonymiseur (⌘V). Après le traitement,
+dans le Finder (⌘C) puis collez-les dans Liasse (⌘V). Après le traitement,
 ⌘C copie les fichiers produits.
 
 Les résultats et la clé de pseudonymes vont dans un dossier « Anonymisés » à côté

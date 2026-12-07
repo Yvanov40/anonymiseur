@@ -140,12 +140,12 @@ def inscrire_windows():
         (rf"Software\Classes\{PROGID}", "", "Document PDF"),
         (rf"Software\Classes\{PROGID}", "FriendlyTypeName", "Document PDF"),
         (rf"Software\Classes\{PROGID}\DefaultIcon", "", f"{icone},0" if icone else ""),
-        (rf"Software\Classes\{PROGID}\shell\open", "FriendlyAppName", "Anonymiseur"),
+        (rf"Software\Classes\{PROGID}\shell\open", "FriendlyAppName", "Liasse"),
         (rf"Software\Classes\{PROGID}\shell\open\command", "", f'{commande} "%1"'),
         (rf"Software\Classes\{PROGID}\shell\print\command", "", f'{commande} --imprimer "%1"'),
         (r"Software\Classes\.pdf\OpenWithProgids", PROGID, ""),
         (r"Software\Classes\Applications\Anonymiseur.exe\SupportedTypes", ".pdf", ""),
-        (r"Software\Anonymiseur\Capabilities", "ApplicationName", "Anonymiseur"),
+        (r"Software\Anonymiseur\Capabilities", "ApplicationName", "Liasse"),
         (r"Software\Anonymiseur\Capabilities", "ApplicationDescription",
          "Lecteur PDF : lire, annoter, signer, organiser, modifier le texte, anonymiser"),
         (r"Software\Anonymiseur\Capabilities\FileAssociations", ".pdf", PROGID),
@@ -245,21 +245,21 @@ def devenir_lecteur_par_defaut(exemple=None):
                 d.close()
         try:
             subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", str(exemple)])
-            return ("Dans la fenêtre de Windows, choisissez « Anonymiseur » puis « Toujours » : tous les PDF "
+            return ("Dans la fenêtre de Windows, choisissez « Liasse » puis « Toujours » : tous les PDF "
                     "s’ouvriront ici.")
         except OSError:
             os.startfile("ms-settings:defaultapps")  # noqa: S606
-            return "Dans « Applications par défaut », cherchez « .pdf » et choisissez « Anonymiseur »."
+            return "Dans « Applications par défaut », cherchez « .pdf » et choisissez « Liasse »."
     if MAC:
         if lecteur_par_defaut_mac():
-            return "✓ L’Anonymiseur est maintenant le lecteur PDF par défaut de ce Mac."
-        return ("Dans le Finder : clic droit sur un PDF > Lire les informations > « Ouvrir avec » : Anonymiseur, "
+            return "✓ Liasse est maintenant le lecteur PDF par défaut de ce Mac."
+        return ("Dans le Finder : clic droit sur un PDF > Lire les informations > « Ouvrir avec » : Liasse, "
                 "puis « Tout modifier… ».")
     try:
         subprocess.run(["xdg-mime", "default", "anonymiseur.desktop", "application/pdf"], check=False, timeout=10)
     except (OSError, subprocess.SubprocessError):
         pass
-    return "Choisissez l’Anonymiseur comme application des PDF dans les réglages de votre bureau."
+    return "Choisissez Liasse comme application des PDF dans les réglages de votre bureau."
 
 
 # ------------------------------------------------------------------ impression

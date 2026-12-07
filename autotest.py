@@ -480,6 +480,43 @@ def autotest(args):
                 note(f"ÉCHEC lecteur PDF : {nouveau and nouveau['text']!r} police={nouveau and nouveau['font']} "
                      f"(origine {police_avant}, {explication}) rotation={relu[1].rotation}")
             relu.close()
+            # blocs de texte : paragraphe et éléments de liste, déplacés et modifiés d'un coup
+            try:
+                nb = pymupdf.open(); pb = nb.new_page()
+                yb = 80
+                for t in ("Le présent acte est conclu entre les parties", "désignées ci-dessous, pour une durée de",
+                          "neuf années entières et consécutives."):
+                    pb.insert_text((72, yb), t, fontsize=11); yb += 14
+                yb += 20
+                for t in ("- Paul VERNIER : 120 parts", "- Claire MARTIN : 80 parts"):
+                    pb.insert_text((90, yb), t, fontsize=11); yb += 14
+                pb.draw_rect(pymupdf.Rect(60, 60, 540, 200), color=(0.2, 0.4, 0.8))
+                nb.save(dp / "blocs.pdf")
+                eb = E.DocumentPDF(dp / "blocs.pdf")
+                blocs = eb.blocs(0)
+                par = next(b for b in blocs if b.texte.startswith("Le présent"))
+                vernier = next(b for b in blocs if "VERNIER" in b.texte)
+                eb.deplacer_bloc(vernier, 0, 40)                                   # sous l'élément suivant
+                eb.remplacer_bloc(par, par.texte.replace("neuf", "douze") + "\nLigne ajoutée au bloc.")
+                apres = eb.blocs(0)
+                textes = [b.texte for b in apres]
+                deplace = next(b for b in apres if "VERNIER" in b.texte)
+                martin = next(b for b in apres if "MARTIN" in b.texte)
+                traits = len(eb.doc[0].get_drawings())
+                eb.annuler(); eb.annuler()
+                retour = [b.texte for b in eb.blocs(0)]
+                if (len(par.lignes) == 3 and len(blocs) == 3 and deplace.rect.y0 > martin.rect.y1
+                        and any("douze années" in t and t.endswith("Ligne ajoutée au bloc.") for t in textes)
+                        and traits == 1 and any("neuf années" in t for t in retour)):
+                    note("OK     lecteur PDF : blocs de texte (paragraphe, éléments de liste) déplacés et modifiés "
+                         "d’un coup, cadre gardé, annuler")
+                else:
+                    ok = False
+                    note(f"ÉCHEC blocs de texte : {[b.texte for b in blocs]} -> {textes} traits={traits}")
+                eb.fermer()
+            except Exception:  # noqa: BLE001
+                ok = False
+                note("ÉCHEC blocs de texte :\n" + traceback.format_exc())
             # organiser, fractionner, commenter, plusieurs PDF
             try:
                 eo = E.DocumentPDF(dp / "numerique.pdf")
@@ -558,17 +595,30 @@ def autotest(args):
             avant_px = image_page().crop((0, 0, limite, 500)).tobytes()
             explication = ed.remplacer(lignes_scan[0], "Attestation pour Madame Claire MARTIN,") if lignes_scan else ""
             debut_intact = image_page().crop((0, 0, limite, 500)).tobytes() == avant_px
+            # bloc du scan déplacé : l'encre part, le papier est refait, le texte relu suit
+            try:
+                bloc_scan = ed.blocs(0)[0]
+                ed.deplacer_bloc(bloc_scan, 0, 40)
+                bouge_scan = abs(ed.blocs(0)[0].rect.y0 - bloc_scan.rect.y0 - 40) < 0.5 and \
+                    image_page().crop((0, 140, 2000, 230)).convert("L").getextrema()[0] > 150 and \
+                    image_page().crop((0, 280, 2000, 360)).convert("L").getextrema()[0] < 100
+                ed.annuler()
+            except Exception:  # noqa: BLE001
+                bouge_scan = False
+                note("ÉCHEC bloc de scan :\n" + traceback.format_exc())
             cherchable = ed.rendre_cherchable()
             ed.enregistrer(dp / "scan_modifie.pdf")
             ed.fermer()
             sm = pymupdf.open(dp / "scan_modifie.pdf")
             relu_scan = A.assembler(A.mots_ocr(A.rendu(sm[0])))[0]
             if ("MARTIN" in relu_scan.upper() and "VERNIER" not in relu_scan.upper() and cherchable == 1 and debut_intact
-                    and sm[0].search_for("Claire")):
-                note(f"OK     lecteur PDF : scan modifié mot à mot (début de ligne intact) et relu par OCR ({explication}), texte rendu cherchable")
+                    and sm[0].search_for("Claire") and bouge_scan):
+                note(f"OK     lecteur PDF : scan modifié mot à mot (début de ligne intact) et relu par OCR ({explication}), "
+                     "bloc du scan déplacé, texte rendu cherchable")
             else:
                 ok = False
-                note(f"ÉCHEC lecteur PDF (scan) : relu {relu_scan[:60]!r}, cherchable={cherchable}, début de ligne intact={debut_intact}")
+                note(f"ÉCHEC lecteur PDF (scan) : relu {relu_scan[:60]!r}, cherchable={cherchable}, début de ligne intact={debut_intact}, "
+                     f"bloc déplacé={bouge_scan}")
             sm.close()
             # la police d'un scan est reconnue parmi celles de l'ordinateur
             reconnues, essais = 0, 0
@@ -830,9 +880,9 @@ def autotest(args):
 
         # --- mises à jour : lecture des numéros et choix du bon fichier (sans réseau)
         import maj
-        fichiers = [{"name": "Anonymiseur-30-zip.zip"}, {"name": "Installer-Anonymiseur-30.exe"},
-                    {"name": "Anonymiseur-30-Mac.dmg"}]
-        attendu = {"win32": "Installer-Anonymiseur-30.exe", "darwin": "Anonymiseur-30-Mac.dmg"}.get(sys.platform)
+        fichiers = [{"name": "Liasse-30-zip.zip"}, {"name": "Installer-Anonymiseur-30.exe"},
+                    {"name": "Installer-Liasse-30.exe"}, {"name": "Liasse-30-Mac.dmg"}]
+        attendu = {"win32": "Installer-Liasse-30.exe", "darwin": "Liasse-30-Mac.dmg"}.get(sys.platform)
         choisi = (maj.fichier_pour_ce_systeme(fichiers) or {}).get("name")
         if maj.numero("30/11/2026 - v24") == 24 and maj.numero("v31") == 31 and choisi == attendu:
             note("OK     mises à jour (numéros de version, fichier pour cet ordinateur)")
