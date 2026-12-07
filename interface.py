@@ -187,15 +187,17 @@ class ColonneDefilante(tk.Frame):
         fen = self.toile.create_window(0, 0, window=self.interieur, anchor="nw")
         self.interieur.bind("<Configure>", lambda e=None: self.toile.configure(scrollregion=self.toile.bbox("all")))
         self.toile.bind("<Configure>", lambda e=None: e is not None and self.toile.itemconfigure(fen, width=e.width))
-        self.bind("<Enter>", lambda e=None: self._molette(True))
-        self.bind("<Leave>", lambda e=None: self._molette(False))
-
-    def _molette(self, actif):
+        self.etiquette = f"Defilante{id(self)}"
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            if actif:
-                self.bind_all(seq, self._defiler)
-            else:
-                self.unbind_all(seq)
+            self.bind_class(self.etiquette, seq, self._defiler)
+
+    def lier(self, widget=None):
+        """La molette fait défiler la colonne depuis n'importe lequel de ses éléments (et seulement eux)."""
+        widget = widget or self
+        if self.etiquette not in widget.bindtags():
+            widget.bindtags((self.etiquette,) + widget.bindtags())
+        for enfant in widget.winfo_children():
+            self.lier(enfant)
 
     def _defiler(self, e):
         if self.interieur.winfo_height() <= self.toile.winfo_height():
@@ -399,6 +401,7 @@ class Application:
 
         self.onglets = RailFonctions(rail.interieur, self)
         self.onglets.pack(fill="x")
+        rail.lier()
         self.bouton_copier.activer(bool(self.resultats))
         self.bouton.activer(bool(self.dernier_dossier))
 
