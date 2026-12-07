@@ -16,15 +16,16 @@ L'Anonymiseur apparaît ensuite dans le menu Démarrer (et sur le Bureau si vous
 
 ## Une seule fenêtre : déposer, relire, exporter
 
-Tout est sur une seule page : à gauche, la barre des **Fonctions** — 📄 Lecteur PDF, 🕶 Anonymiser,
-↺ Remettre les noms, 📂 Ouvrir les résultats (les PDF du dernier export, dans le lecteur) et, sous Windows,
-🪟 Fenêtres. Depuis le lecteur, **Anonymiser ces PDF** envoie les PDF ouverts (enregistrés d'abord s'ils ont
-été modifiés) à l'anonymisation.
+Tout est sur une seule page, la même pour lire et pour anonymiser : à gauche, la colonne des **Fonctions**
+en groupes dépliables (**Fichier**, **Pages**, **Document**, **🕶 Anonymiser**), au centre le document, à
+droite **tous les documents ouverts** et leurs pages. Ouvrez ou déposez des PDF, Word, Excel, PowerPoint,
+images ou textes (n'importe où sur la fenêtre, avec Fichier › Ouvrir ou Ctrl+V) : ils s'ouvrent dans le
+lecteur (convertis en PDF pour l'affichage si besoin).
 
-L'Anonymiseur s'ouvre directement sur l'écran de relecture. Déposez des PDF, Word, Excel, PowerPoint, images
-ou textes (n'importe où sur la fenêtre, avec « Ajouter des documents » ou Ctrl+V) : ils s'ouvrent ensemble avec le
-caviardage proposé et, à droite, la **table de correspondance** commune (même personne = même code dans
-tous les PDF). On corrige à la souris avant d'exporter :
+Déplier **Anonymiser** analyse les documents ouverts ensemble : le centre montre le caviardage proposé et la
+**table de correspondance** commune s'ajoute à côté de la liste (même personne = même code dans tous les
+documents). Le groupe donne aussi Exporter, les options de détection, la copie et le dossier des résultats et
+« Remettre les vrais noms ». Le replier revient à la lecture. On corrige à la souris avant d'exporter :
 
 - clic sur une bande : la retirer ici, ou retirer cette donnée partout ;
 - glisser sur du texte : le masquer **partout** (tous les documents, même code) ou seulement ici ; ou le
@@ -39,8 +40,8 @@ diapositives) avec la même table ; à l'export, le document est anonymisé dans
 forme conservée, étiquettes [P1]…) en appliquant les corrections : textes ajoutés à la main masqués partout,
 données laissées visibles exclues. (Pas de zone dessinée ni de retrait « à un seul endroit » dans un Office.)
 
-**Ajouter des documents en cours de relecture** : bouton « ＋ Ajouter des PDF » ou glisser-déposer n'importe où
-sur la fenêtre (ou dans la fenêtre principale). Les nouveaux documents sont analysés et comparés
+**Ajouter des documents en cours de relecture** : Fichier › Ouvrir ou glisser-déposer n’importe où
+sur la fenêtre, « Anonymiser » déplié. Les nouveaux documents sont analysés et comparés
 automatiquement : un nom trouvé dans un nouveau document est aussi masqué dans ceux déjà ouverts, avec le
 même code. Les corrections déjà faites sont gardées (données laissées visibles, textes masqués « partout »
 rejoués sur les nouveaux documents, zones dessinées).

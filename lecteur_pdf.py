@@ -189,18 +189,13 @@ class LecteurPDF(tk.Frame):
 
     def construire(self):
         th = self.th
-        # les commandes (fichier, pages, document) sont dans la colonne « Fonctions » à gauche de la fenêtre
+        # les commandes (fichier, pages, document, anonymiser) sont dans la colonne « Fonctions » à gauche de la
+        # fenêtre ; la barre d'état est celle de la fenêtre
         self.bouton_defaut = None
-        bas = tk.Frame(self, bg=th.fond)
-        bas.pack(fill="x", side="bottom", padx=px(14), pady=(px(2), px(8)))
-        self.etat = tk.Label(bas, text="", bg=th.fond, fg=th.discret,
-                             font=th.f(9), anchor="w")
-        self.etat.pack(side="left", fill="x", expand=True)
-
-        corps = tk.Frame(self, bg=th.fond)
+        self.corps = corps = tk.Frame(self, bg=th.fond)
         corps.pack(fill="both", expand=True, padx=px(8), pady=(px(8), 0))
-        # à droite : PDF (repliables) et leurs pages, ou signets du PDF affiché
-        gauche = Carte(corps, th, marge=2)
+        # à droite : tous les documents ouverts (repliables) et leurs pages, ou signets du document affiché
+        self.carte_documents = gauche = Carte(corps, th, marge=2)
         gauche.pack(side="right", fill="y", padx=(px(6), 0))
         entete = tk.Frame(gauche.interieur, bg=th.carte)
         entete.pack(fill="x", pady=(0, px(4)))
@@ -248,7 +243,7 @@ class LecteurPDF(tk.Frame):
         self.liste_signets.bind("<Button-2>" if MAC else "<Button-3>", self.menu_signet)
 
         # pages
-        centre = Carte(corps, th, marge=2)
+        self.centre = centre = Carte(corps, th, marge=2)
         centre.pack(side="left", fill="both", expand=True)
         haut = tk.Frame(centre.interieur, bg=th.carte)
         haut.pack(fill="x", pady=(0, px(4)))
@@ -329,7 +324,7 @@ class LecteurPDF(tk.Frame):
             from tkinterdnd2 import DND_FILES
             for w in (self, self.toile, self.toile_vignettes):
                 w.drop_target_register(DND_FILES)
-                w.dnd_bind("<<Drop>>", lambda e: self.ouvrir_depot(self.tk.splitlist(e.data)))
+                w.dnd_bind("<<Drop>>", lambda e: self.app.deposer(self.tk.splitlist(e.data)))
         except Exception:  # noqa: BLE001
             pass
 
@@ -536,6 +531,8 @@ class LecteurPDF(tk.Frame):
     # ------------------------------------------------------------ ouverture / enregistrement
 
     def ouvrir_depot(self, chemins):
+        if any(Path(c).suffix.lower() == ".json" for c in chemins):
+            return self.app.ajouter_remise(chemins)  # documents anonymisés + clé : retour aux vrais noms
         for c in chemins:
             if Path(c).is_file():
                 self.ouvrir(c)
@@ -675,6 +672,12 @@ class LecteurPDF(tk.Frame):
             self.apres_ouverture()
         self.montrer(page)
         self.dessiner_vignettes()
+        self.app.document_choisi(document, page)  # « Anonymiser » affiché : même document dans la relecture
+
+    @staticmethod
+    def original(document):
+        """Fichier d'origine d'un document ouvert (le Word, l'Excel… pour un document converti en PDF)."""
+        return Path(getattr(document, "converti_depuis", None) or document.chemin).resolve()
 
     def apres_ouverture(self):
         self.images.clear()
@@ -819,17 +822,8 @@ class LecteurPDF(tk.Frame):
         self._boutons_fenetre(f, i, "Imprimer", valider)
 
     def anonymiser(self):
-        """Envoie les PDF ouverts à l'anonymisation (même fenêtre, fonction « Anonymiser »)."""
-        if not self.documents:
-            self.statut("Ouvrez d’abord un PDF.")
-            return
-        for d in self.documents:
-            if d.modifie:
-                if not messagebox.askyesno("Lecteur PDF", f"« {d.chemin.name} » a des modifications : les enregistrer "
-                                                          "avant de l’anonymiser ?", parent=self):
-                    return
-                self.enregistrer(d)
-        self.app.anonymiser_depuis_lecteur([str(d.chemin) for d in self.documents])
+        """Affiche l'anonymisation des documents ouverts (même fenêtre, groupe « Anonymiser »)."""
+        self.app.entrer_anonymisation()
 
     # ------------------------------------------------------------ réglages gardés (récents, positions, affichage)
 
@@ -1202,10 +1196,7 @@ class LecteurPDF(tk.Frame):
     # ------------------------------------------------------------ affichage
 
     def statut(self, texte):
-        try:
-            self.etat.configure(text=texte)
-        except tk.TclError:
-            pass
+        self.app.afficher_etat(texte)
 
     def mise_en_page(self):
         c = self.toile

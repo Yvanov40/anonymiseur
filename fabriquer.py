@@ -12,7 +12,7 @@ if sys.platform in ("win32", "darwin"):
     PAQUETS.append("tkinterdnd2")  # le hook officiel de PyInstaller copie aussi les binaires tkdnd
 args = ["lancer.py", "--name", "Anonymiseur", "--onedir", "--noconfirm", "--clean",
         "--hidden-import", "autotest", "--hidden-import", "interface", "--hidden-import", "anonymiser",
-        "--hidden-import", "fenetres", "--hidden-import", "echelle",
+        "--hidden-import", "echelle",
         "--hidden-import", "presse_papiers", "--hidden-import", "version",
         "--hidden-import", "metadonnees", "--hidden-import", "theme", "--hidden-import", "maj",
         "--hidden-import", "relecture", "--hidden-import", "lecteur", "--hidden-import", "comptable",

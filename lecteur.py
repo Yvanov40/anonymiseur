@@ -24,10 +24,12 @@ def hexa(rvb):
 
 
 class Espace(tk.Frame):
-    """Écran principal de l'Anonymiseur : documents à gauche, pages au centre (zone de dépôt quand rien
-    n'est ouvert), table de correspondance et Suivi à droite. La relecture (app.session) peut être vide."""
+    """Fonction « Anonymiser » : pages avec les bandes proposées au centre (à la place du lecteur), table de
+    correspondance et Suivi dans une colonne posée dans `colonne` (à gauche de la liste des documents, qui est
+    celle du lecteur). La relecture (app.session) peut être vide."""
 
-    def __init__(self, parent, app):
+    def __init__(self, parent, app, colonne=None):
+        self.colonne = colonne
         self.app, self.th = app, app.th
         super().__init__(parent, bg=self.th.fond)
         import pymupdf
@@ -62,20 +64,13 @@ class Espace(tk.Frame):
 
     def construire(self):
         th = self.th
-        # Colonne gauche : documents
-        gauche = Carte(self, th, marge=4)
-        gauche.pack(side="left", fill="y")
-        tk.Label(gauche.interieur, text="Documents", bg=th.carte, fg=th.texte, font=th.f(10, "bold"),
-                 anchor="w").pack(fill="x", pady=(0, px(6)))
-        self.aide_depot = tk.Label(gauche.interieur, text="Glissez des documents\nn’importe où sur la fenêtre",
-                                   bg=th.carte, fg=th.discret, font=th.f(8), justify="center")
-        self.aide_depot.pack(side="bottom", fill="x")
-        self.liste_docs = tk.Frame(gauche.interieur, bg=th.carte, width=px(190))
-        self.liste_docs.pack(fill="y", expand=True)
+        # La liste des documents est celle du lecteur (à droite de la fenêtre) : celle-ci reste cachée
+        self.liste_docs = tk.Frame(self, bg=th.carte)
 
-        # Colonne droite : table de correspondance, puis Suivi
-        droite = tk.Frame(self, bg=th.fond, width=px(380))
-        droite.pack(side="right", fill="y")
+        # Colonne : table de correspondance, puis Suivi
+        droite = self.colonne_droite = tk.Frame(self.colonne or self, bg=th.fond, width=px(340))
+        if self.colonne is None:
+            droite.pack(side="right", fill="y")
         droite.pack_propagate(False)
         carte_table = Carte(droite, th, marge=6)
         carte_table.pack(fill="both", expand=True)
@@ -84,7 +79,7 @@ class Espace(tk.Frame):
         tk.Label(tete, text="Table de correspondance", bg=th.carte, fg=th.texte, font=th.f(11, "bold"),
                  anchor="w").pack(fill="x")
         self.resume = tk.Label(tete, text="", bg=th.carte, fg=th.discret, font=th.f(9), anchor="w", justify="left",
-                               wraplength=px(330))
+                               wraplength=px(290))
         self.resume.pack(fill="x")
         recherche = tk.Entry(tete, textvariable=self.filtre, bg=th.carte_haute, fg=th.texte, relief="flat",
                              insertbackground=th.texte, font=th.f(10), highlightthickness=1,
@@ -93,7 +88,7 @@ class Espace(tk.Frame):
         self._indication(recherche, "Rechercher un nom, un code…")
         cadre = tk.Frame(carte_table.interieur, bg=th.carte)
         cadre.pack(fill="both", expand=True)
-        self.toile_table = tk.Canvas(cadre, bg=th.carte, highlightthickness=0, width=px(340))
+        self.toile_table = tk.Canvas(cadre, bg=th.carte, highlightthickness=0, width=px(300))
         defil = ttk.Scrollbar(cadre, command=self.toile_table.yview)
         self.toile_table.configure(yscrollcommand=defil.set)
         defil.pack(side="right", fill="y")
@@ -137,8 +132,8 @@ class Espace(tk.Frame):
             self.table.bind(seq, lambda e=None: e is not None and self._molette_table(e))
         self.remplir_docs()
         self.remplir_table()
-        self.activer_depot([self, self.toile, self.liste_docs, gauche.interieur, self.toile_table, self.table,
-                            carte_table.interieur, centre.interieur])
+        self.activer_depot([self, self.toile, self.toile_table, self.table, carte_table.interieur,
+                            centre.interieur])
 
     # ------------------------------------------------------------ ajout de documents
 
@@ -151,13 +146,15 @@ class Espace(tk.Frame):
         for w in widgets:
             try:
                 w.drop_target_register(DND_FILES)
-                w.dnd_bind("<<Drop>>", lambda e=None: e is not None and self.ajouter_fichiers(self.tk.splitlist(e.data)))
+                w.dnd_bind("<<Drop>>", lambda e=None: e is not None and self.app.deposer(self.tk.splitlist(e.data)))
                 w.dnd_bind("<<DropEnter>>", lambda e=None: self.statut(
                     "Lâchez les documents : ils seront ajoutés et comparés avec ceux déjà ouverts."))
             except Exception:  # noqa: BLE001 — glisser-déposer indisponible : le bouton reste
                 pass
 
     def choisir_fichiers(self):
+        if getattr(self.app, "lecteur_pdf", None) is not None:  # un seul endroit pour ouvrir des documents
+            return self.app.ajouter_choisis()
         from tkinter import filedialog
         fichiers = filedialog.askopenfilenames(
             parent=self, title="Ajouter des documents",
@@ -225,6 +222,7 @@ class Espace(tk.Frame):
         self.remplir_docs()
         self.remplir_table()
         self.mise_en_page()
+        self.app.apres_analyse()
 
     def progression(self, texte):
         if self.occupe:
@@ -234,6 +232,7 @@ class Espace(tk.Frame):
         self.occupe = False
         self.configure(cursor="")
         self.dessiner()
+        self.app.apres_analyse()
 
     def ajout_termine(self, preparation):
         """Résultat de l'analyse en arrière-plan : appliqué ici (les corrections déjà faites sont gardées)."""
@@ -242,6 +241,7 @@ class Espace(tk.Frame):
         if preparation is None:
             self.statut("L’ajout n’a pas abouti (voir le Suivi).")
             self.dessiner()
+            self.app.apres_analyse()
             return
         avant = len(self.session.analyses)
         n, anciennes = self.session.integrer(preparation)
@@ -257,6 +257,7 @@ class Espace(tk.Frame):
             message += f", dont {anciennes} dans les documents déjà ouverts (noms trouvés dans les nouveaux)"
         self.statut(message + ".")
         self.app.ecrire(message + ".")
+        self.app.apres_analyse()
 
     def _indication(self, champ, texte):
         th = self.th
@@ -308,6 +309,7 @@ class Espace(tk.Frame):
             self.images.clear()
             self.remplir_docs()
             self.mise_en_page()
+        self.app.relecture_choisie(i)  # même document en surbrillance dans la liste
         if page is not None:
             self.montrer(page, y)
 
@@ -736,14 +738,15 @@ class Espace(tk.Frame):
         for i, (a, b, couleur) in enumerate(lignes):
             yy = cy - 96 * k + i * 8 * k
             c.create_rectangle(cx + (a - 20) * k, yy, cx + (b - 20) * k, yy + 4 * k, fill=couleur, outline="")
-        c.create_text(cx, cy + 20 * k, text="Déposez vos documents ici", fill=th.texte, font=th.f(16, "bold"))
+        c.create_text(cx, cy + 20 * k, text="Déposez les documents à anonymiser ici", fill=th.texte,
+                      font=th.f(16, "bold"))
         c.create_text(cx, cy + 50 * k, text=f"ou cliquez pour les choisir, ou {'⌘' if MAC else 'Ctrl+'}V",
                       fill=th.discret, font=th.f(10))
         c.create_text(cx, cy + 78 * k, text="PDF · Word · Excel · PowerPoint · images · texte", fill=th.accent,
                       font=th.f(10, "bold"))
         c.create_text(cx, cy + 112 * k, width=440 * k, justify="center", fill=th.discret, font=th.f(9),
-                      text="Les documents s’ouvrent ensemble avec le caviardage proposé : corrigez en direct, "
-                           "puis « Exporter ». Même personne = même code dans tous les documents.")
+                      text="Les documents ouverts sont analysés ensemble et le caviardage est proposé : corrigez en "
+                           "direct, puis « Exporter ». Même personne = même code dans tous les documents.")
 
     # ------------------------------------------------------------ export, fermeture
 
@@ -796,7 +799,8 @@ class Espace(tk.Frame):
         self.remplir_docs()
         self.remplir_table()
         self.mise_en_page()
-        self.statut("Prêt : déposez de nouveaux documents.")
+        self.app.apres_tout_fermer()
+        self.statut("Prêt : ouvrez ou déposez de nouveaux documents.")
 
 
 Lecteur = Espace  # ancien nom

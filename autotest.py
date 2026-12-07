@@ -970,8 +970,8 @@ def autotest(args):
                 lp.recherche.set("VERNIER")
                 lp.chercher()
                 lp.zoomer(1.2)
-                if not {"pdf", "anonymiser"} <= set(app.onglets.boutons):
-                    raise AssertionError("barre des fonctions incomplète")
+                if not {"Fichier", "Pages", "Document", "Anonymiser"} <= set(app.onglets.groupes):
+                    raise AssertionError("colonne des fonctions incomplète")
                 lp.ouvrir(dossier / "lecteur_pdf" / "extrait.pdf")      # deuxième PDF : arborescence
                 lp.tout_replier.set(True); lp.basculer_tout()
                 lp.tout_replier.set(False); lp.basculer_tout()
@@ -1030,9 +1030,6 @@ def autotest(args):
                 # fenêtre vide : un document déposé s'ouvre dans la relecture (analyse en arrière-plan)
                 app.racine.after(2600, lambda: (app.ajouter([dm / "bail.docx"]), resultat_fenetre.update(depose=True)))
             app.racine.after(4200, ouvrir_lecteur)
-            if sys.platform == "win32":
-                app.racine.after(1500, lambda: app.afficher_onglet("fenetres"))
-                app.racine.after(3000, lambda: app.afficher_onglet("anonymiser"))
             def fermer_si_pret(essais=0):
                 # attend que le document ait été déposé (Mac de test lent : le modèle français arrive tard)
                 if (not resultat_fenetre.get("depose") or app.session is None or app.espace.occupe) and essais < 120:
@@ -1083,13 +1080,6 @@ def autotest(args):
                     note("ÉCHEC lecteur PDF à l’écran : essai non terminé")
             note(f"OK     interface moderne : thèmes clair/sombre, couleurs, panneau Personnaliser, bannière de "
                  f"mise à jour (glisser-déposer : {'oui' if interface.GLISSER_OK else 'NON'})")
-            if sys.platform != "win32":
-                pass  # l'onglet « Fermer les fenêtres » n'existe que sous Windows
-            elif app.outil_fenetres is None:
-                ok = False
-                note("ÉCHEC onglet « Fermer les fenêtres »")
-            else:
-                note(f"OK     onglet « Fermer les fenêtres » ({len(app.outil_fenetres.fenetres)} fenêtre(s) listée(s))")
             if not interface.GLISSER_OK:
                 ok = False
     except BaseException:
