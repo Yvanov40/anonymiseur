@@ -298,8 +298,9 @@ class DocumentPDF:
                         continue
                     c = s["color"]
                     couleur = ((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255
-                    resultat.append(Ligne(n, s["bbox"], s["text"], s["font"], s["size"], couleur, s["flags"],
-                                          s["origin"]))
+                    # certaines polices (Calibri, Arial de Windows) relisent l'espace comme insécable
+                    resultat.append(Ligne(n, s["bbox"], s["text"].replace("\xa0", " "), s["font"], s["size"],
+                                          couleur, s["flags"], s["origin"]))
         self._lignes[n] = resultat
         return resultat
 
