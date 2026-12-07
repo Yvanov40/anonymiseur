@@ -363,9 +363,9 @@ class LecteurPDF(tk.Frame):
             b = tk.Label(self.palette, text=ICONES[cle], width=2, font=th.f(12, *STYLE_ICONE.get(cle, ())),
                          bg=th.carte, fg=th.texte, cursor="hand2", pady=px(1))
             b.pack(pady=px(1))
-            b.bind("<Button-1>", lambda e, c=cle: self.choisir_outil(c))
-            b.bind("<Enter>", lambda e, c=cle: self._survol_outil(c, True), add="+")
-            b.bind("<Leave>", lambda e, c=cle: self._survol_outil(c, False), add="+")
+            b.bind("<Button-1>", lambda e=None, c=cle: self.choisir_outil(c))
+            b.bind("<Enter>", lambda e=None, c=cle: self._survol_outil(c, True), add="+")
+            b.bind("<Leave>", lambda e=None, c=cle: self._survol_outil(c, False), add="+")
             Infobulle(b, libelle, th)
             self.boutons_outils[cle] = b
         tk.Frame(self.palette, bg=th.bordure, height=1).pack(fill="x", pady=px(3), padx=px(4))
@@ -377,9 +377,12 @@ class LecteurPDF(tk.Frame):
         self._peindre_palette()
 
     def _survol_outil(self, cle, dessus):
-        b = self.boutons_outils[cle]
-        if cle != self.outil:
-            b.configure(bg=self.th.neutre if dessus else self.th.carte)
+        b = self.boutons_outils.get(cle)
+        if b is not None and cle != self.outil:
+            try:  # bouton déjà détruit (thème changé pendant le survol)
+                b.configure(bg=self.th.neutre if dessus else self.th.carte)
+            except tk.TclError:
+                pass
 
     def _peindre_palette(self):
         th = self.th
