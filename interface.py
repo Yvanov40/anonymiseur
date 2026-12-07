@@ -36,6 +36,146 @@ TYPES_FICHIERS = [("Documents pris en charge", "*.pdf *.docx *.doc *.xlsx *.xlsm
                   ("Tous les fichiers", "*.*")]
 
 
+class RailFonctions(tk.Frame):
+    """Colonne de gauche : une section dépliable par fonction (Lecteur PDF, Anonymiser, Fenêtres) ; la section
+    de la fonction affichée montre ses commandes, rangées en groupes dépliables (Fichier, Pages, Document…)."""
+
+    def __init__(self, parent, app):
+        self.app, self.th = app, app.th
+        fond = parent["bg"]
+        super().__init__(parent, bg=fond)
+        th = self.th
+        self.fond = fond
+        self.boutons, self.sections = {}, {}
+        replies = app.reglages.setdefault("rail_replies", ["Document"])
+        L = app.action_lecteur
+        fonctions = [
+            ("pdf", "📄  Lecteur PDF", [
+                ("Fichier", [("Ouvrir…", lambda: L("choisir")),
+                             ("Récents  ▾", lambda w: L("menu_recents", w)),
+                             ("Enregistrer", lambda: L("enregistrer")),
+                             ("Enregistrer sous…", lambda: L("enregistrer_sous")),
+                             ("Imprimer…", lambda: L("imprimer")),
+                             ("Fermer le PDF", lambda: L("fermer_document"))]),
+                ("Pages", [("↺  Pivoter à gauche", lambda: L("action_page", "gauche")),
+                           ("↻  Pivoter à droite", lambda: L("action_page", "pivoter")),
+                           ("Supprimer la page", lambda: L("action_page", "supprimer")),
+                           ("Page blanche après", lambda: L("action_page", "blanche")),
+                           ("Extraire des pages…", lambda: L("extraire")),
+                           ("Insérer un PDF…", lambda: L("ajouter_pdf"))]),
+                ("Document", [("OCR : rendre cherchable", lambda: L("rendre_cherchable")),
+                              ("Ajouter un signet", lambda: L("ajouter_signet")),
+                              ("Propriétés…", lambda: L("fenetre_proprietes")),
+                              ("Réduire la taille…", lambda: L("reduire")),
+                              ("Protéger par mot de passe…", lambda: L("proteger")),
+                              ("Exporter en images  ▾", self.menu_images),
+                              ("★  Lecteur PDF par défaut", lambda: L("devenir_lecteur_par_defaut")),
+                              ("Raccourcis clavier", lambda: L("aide_raccourcis"))]),
+            ]),
+            ("anonymiser", "🕶  Anonymiser", [
+                (None, [("Anonymiser ces PDF", lambda: L("anonymiser")),
+                        ("📂  Ouvrir les résultats", app.resultats_dans_lecteur)]),
+            ]),
+        ]
+        if sys.platform == "win32":  # l'outil « Fermer les fenêtres » n'existe que sous Windows
+            fonctions.append(("fenetres", "🪟  Fenêtres", []))
+        for cle, titre, groupes in fonctions:
+            b = Bouton(self, th, titre, lambda c=cle: self.cliquer(c), "fantome", petit=True, largeur=px(170))
+            b.pack(fill="x", padx=px(10), pady=(0, px(4)))
+            self.boutons[cle] = b
+            contenu = tk.Frame(self, bg=fond)
+            self.sections[cle] = contenu
+            for nom, actions in groupes:
+                self.groupe(contenu, nom, actions, nom in replies)
+        self.choisir(app.onglet_actif)
+
+    def groupe(self, parent, nom, actions, replie):
+        th = self.th
+        cadre = tk.Frame(parent, bg=self.fond)
+        cadre.pack(fill="x", padx=(px(14), px(8)), pady=(0, px(2)))
+        corps = tk.Frame(cadre, bg=self.fond)
+        if nom:
+            entete = tk.Label(cadre, text=("▸  " if replie else "▾  ") + nom, bg=self.fond, fg=th.discret,
+                              font=th.f(9, "bold"), anchor="w", cursor="hand2")
+            entete.pack(fill="x", pady=(px(2), px(1)))
+
+            def basculer(_e=None):
+                replies = self.app.reglages.setdefault("rail_replies", [])
+                if corps.winfo_ismapped():
+                    corps.pack_forget()
+                    entete.configure(text="▸  " + nom)
+                    if nom not in replies:
+                        replies.append(nom)
+                else:
+                    corps.pack(fill="x")
+                    entete.configure(text="▾  " + nom)
+                    if nom in replies:
+                        replies.remove(nom)
+                try:
+                    theme.enregistrer(self.app.reglages)
+                except Exception:  # noqa: BLE001
+                    pass
+            entete.bind("<Button-1>", basculer)
+        if not (nom and replie):
+            corps.pack(fill="x")
+        for texte, commande in actions:
+            self.element(corps, texte, commande)
+
+    def element(self, parent, texte, commande):
+        th = self.th
+        survol = theme.melange(self.fond, th.texte, 0.08)
+        e = tk.Label(parent, text=texte, bg=self.fond, fg=th.texte, font=th.f(10), anchor="w", cursor="hand2",
+                     padx=px(8), pady=px(3))
+        e.pack(fill="x")
+        e.bind("<Enter>", lambda _e=None: e.configure(bg=survol))
+        e.bind("<Leave>", lambda _e=None: e.configure(bg=self.fond))
+        import inspect
+        avec_widget = len(inspect.signature(commande).parameters) == 1
+
+        def lancer(_e=None):
+            try:
+                commande(e) if avec_widget else commande()  # menu ouvert sous l'élément, ou commande
+            except Exception as erreur:  # noqa: BLE001
+                from tkinter import messagebox
+                messagebox.showerror("Anonymiseur", f"Action impossible : {erreur}", parent=self)
+        e.bind("<Button-1>", lancer)
+        self.elements = getattr(self, "elements", {})
+        self.elements[texte] = e
+
+    def menu_images(self, widget):
+        lp = self.app.lecteur_pdf
+        if lp is None:
+            self.app.afficher_onglet("pdf")
+            lp = self.app.lecteur_pdf
+        a = self.app.action_lecteur
+        m = lp._menu()
+        m.add_command(label="Toutes les pages en PNG…", command=lambda: a("exporter_images", "png"))
+        m.add_command(label="Toutes les pages en JPEG…", command=lambda: a("exporter_images", "jpg"))
+        m.add_command(label="Page affichée en PNG…", command=lambda: a("exporter_images", "png", True))
+        lp._sous(m, widget)
+
+    def cliquer(self, cle):
+        if cle == self.app.onglet_actif:  # fonction déjà affichée : sa section se replie ou se déplie
+            contenu = self.sections[cle]
+            if contenu.winfo_ismapped():
+                contenu.pack_forget()
+            elif contenu.winfo_children():
+                contenu.pack(fill="x", after=self.boutons[cle], pady=(0, px(6)))
+            return
+        self.app.afficher_onglet(cle)
+
+    def choisir(self, valeur):
+        """La fonction affichée : son bouton en couleur, sa section dépliée, les autres repliées."""
+        for cle, b in self.boutons.items():
+            b.variante("plein" if cle == valeur else "fantome")
+            contenu = self.sections[cle]
+            if cle == valeur and contenu.winfo_children():
+                if not contenu.winfo_ismapped():
+                    contenu.pack(fill="x", after=b, pady=(0, px(6)))
+            else:
+                contenu.pack_forget()
+
+
 class Journal:
     """Redirige les messages du moteur vers l'interface."""
     def __init__(self, file):
@@ -204,20 +344,13 @@ class Application:
         corps = tk.Frame(self.racine, bg=th.fond)
         corps.pack(fill="both", expand=True)
         rail = tk.Frame(corps, bg=theme.melange(th.fond, th.texte, 0.04))
+        rail.configure(width=px(206))
+        rail.pack_propagate(False)  # largeur fixe : la colonne ne bouge pas d'une fonction à l'autre
         rail.pack(side="left", fill="y")
         tk.Label(rail, text="Fonctions", bg=rail["bg"], fg=th.discret, font=th.f(9, "bold"), anchor="w").pack(
             fill="x", padx=px(12), pady=(px(12), px(6)))
-        onglets = [("pdf", "📄  Lecteur PDF"), ("anonymiser", "🕶  Anonymiser"), ]
-        if sys.platform == "win32":  # l'outil « Fermer les fenêtres » n'existe que sous Windows
-            onglets.append(("fenetres", "🪟  Fenêtres"))
-        self.onglets = Selecteur(rail, th, onglets, self.onglet_actif, self.afficher_onglet, vertical=True,
-                                 largeur=px(150))
-        self.onglets.pack(fill="x", padx=px(10))
-        tk.Frame(rail, bg=th.bordure, height=1).pack(fill="x", padx=px(12), pady=px(8))
-        for texte, commande in (("↺  Remettre les noms", self.remise_depuis_rail),
-                                ("📂  Ouvrir les résultats", self.resultats_dans_lecteur)):
-            Bouton(rail, th, texte, commande, "fantome", petit=True, largeur=px(150)).pack(
-                fill="x", padx=px(10), pady=(0, px(6)))
+        self.onglets = RailFonctions(rail, self)
+        self.onglets.pack(fill="both", expand=True)
         contenu = tk.Frame(corps, bg=th.fond)
         contenu.pack(side="left", fill="both", expand=True)
         self.page_anon = tk.Frame(contenu, bg=th.fond)
@@ -526,9 +659,10 @@ class Application:
                     garder_nom=self.garder_nom.get(), texte=False, lieux=self.lieux.get(),
                     images=self.images.get(), noir=self.noir.get(), garder_logos=self.garder_logos.get())
 
-    def remise_depuis_rail(self):
-        self.afficher_onglet("anonymiser")
-        self.choisir_remise()
+    def action_lecteur(self, nom, *args):
+        """Commande du Lecteur PDF lancée depuis la colonne de gauche (le lecteur est affiché d'abord)."""
+        self.afficher_onglet("pdf")
+        return getattr(self.lecteur_pdf, nom)(*args)
 
     def resultats_dans_lecteur(self):
         """Ouvre dans le Lecteur PDF les PDF produits par le dernier export (ou en choisir)."""

@@ -189,43 +189,19 @@ class LecteurPDF(tk.Frame):
 
     def construire(self):
         th = self.th
-        outils = tk.Frame(self, bg=th.fond)
-        outils.pack(fill="x", padx=px(10), pady=(px(10), px(4)))
-        b_menu = Bouton(outils, th, "Menu", lambda: self.menu_principal(b_menu), "fantome", petit=True, icone="☰")
-        b_menu.pack(side="left", padx=(0, px(6)))
-        Bouton(outils, th, "Ouvrir", self.choisir, "plein", petit=True, icone="📂").pack(side="left")
-        b_recents = Bouton(outils, th, "▾", lambda: self.menu_recents(b_recents), "fantome", petit=True)
-        b_recents.pack(side="left", padx=(0, px(6)))
-        Infobulle(b_recents, "Fichiers récents", th)
-        for texte, commande, variante, icone in (
-                ("Enregistrer", self.enregistrer, "neutre", "💾"), ("Enregistrer sous", self.enregistrer_sous, "fantome", None),
-                ("Imprimer", self.imprimer, "fantome", "🖨"), ("Fermer", lambda: self.fermer_document(), "fantome", None)):
-            Bouton(outils, th, texte, commande, variante, petit=True, icone=icone).pack(side="left", padx=(0, px(6)))
-        Bouton(outils, th, "Anonymiser ces PDF", self.anonymiser, "plein", petit=True, icone="🕶").pack(side="right")
-        self.bouton_defaut = Bouton(outils, th, "Lecteur PDF par défaut", self.devenir_lecteur_par_defaut, "doux",
-                                    petit=True, icone="★")
-        Infobulle(self.bouton_defaut, "Ouvrir tous les PDF de l’ordinateur avec l’Anonymiseur", th)
-        outils_pages = tk.Frame(self, bg=th.fond)
-        outils_pages.pack(fill="x", padx=px(10), pady=(0, px(4)))
-        tk.Label(outils_pages, text="Pages :", bg=th.fond, fg=th.discret, font=th.f(9)).pack(side="left",
-                                                                                         padx=(0, px(6)))
-        for texte, commande in (("↺", lambda: self.action_page("gauche")), ("↻", lambda: self.action_page("pivoter")),
-                                ("Supprimer la page", lambda: self.action_page("supprimer")),
-                                ("Page blanche", lambda: self.action_page("blanche")),
-                                ("Extraire des pages", self.extraire), ("Insérer un PDF", self.ajouter_pdf),
-                                ("OCR : rendre cherchable", self.rendre_cherchable)):
-            Bouton(outils_pages, th, texte, commande, "neutre", petit=True).pack(side="left", padx=(0, px(6)))
+        # les commandes (fichier, pages, document) sont dans la colonne « Fonctions » à gauche de la fenêtre
+        self.bouton_defaut = None
         bas = tk.Frame(self, bg=th.fond)
         bas.pack(fill="x", side="bottom", padx=px(14), pady=(px(2), px(8)))
-        self.etat = tk.Label(bas, text="Ouvrez ou déposez un ou plusieurs PDF.", bg=th.fond, fg=th.discret,
+        self.etat = tk.Label(bas, text="", bg=th.fond, fg=th.discret,
                              font=th.f(9), anchor="w")
         self.etat.pack(side="left", fill="x", expand=True)
 
         corps = tk.Frame(self, bg=th.fond)
-        corps.pack(fill="both", expand=True, padx=px(8))
-        # arborescence : PDF (repliables) et leurs pages, ou signets du PDF affiché
+        corps.pack(fill="both", expand=True, padx=px(8), pady=(px(8), 0))
+        # à droite : PDF (repliables) et leurs pages, ou signets du PDF affiché
         gauche = Carte(corps, th, marge=2)
-        gauche.pack(side="left", fill="y")
+        gauche.pack(side="right", fill="y", padx=(px(6), 0))
         entete = tk.Frame(gauche.interieur, bg=th.carte)
         entete.pack(fill="x", pady=(0, px(4)))
         tk.Label(entete, text="Documents", bg=th.carte, fg=th.texte, font=th.f(10, "bold"), anchor="w").pack(
@@ -420,59 +396,6 @@ class LecteurPDF(tk.Frame):
         m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
 
     # ------------------------------------------------------------ menus
-
-    def menu_principal(self, bouton):
-        m = self._menu()
-        fichier = self._menu()
-        fichier.add_command(label="Ouvrir…", accelerator=f"{CMD}O", command=self.choisir)
-        recents = self._menu()
-        self._remplir_recents(recents)
-        fichier.add_cascade(label="Récents", menu=recents)
-        fichier.add_command(label="Enregistrer", accelerator=f"{CMD}S", command=self.enregistrer)
-        fichier.add_command(label="Enregistrer sous…", command=self.enregistrer_sous)
-        fichier.add_command(label="Imprimer…", accelerator=f"{CMD}P", command=self.imprimer)
-        fichier.add_separator()
-        fichier.add_command(label="Fermer le PDF", accelerator=f"{CMD}W", command=self.fermer_document)
-        m.add_cascade(label="Fichier", menu=fichier)
-        edition = self._menu()
-        edition.add_command(label="Annuler", accelerator=f"{CMD}Z", command=self.annuler)
-        edition.add_command(label="Rétablir", accelerator=f"{CMD}Y", command=self.retablir)
-        edition.add_separator()
-        edition.add_command(label="Copier le texte sélectionné", accelerator=f"{CMD}C", command=self.copier)
-        edition.add_command(label="Sélectionner tout le texte de la page", accelerator=f"{CMD}A",
-                            command=self.tout_selectionner)
-        edition.add_command(label="Chercher…", accelerator=f"{CMD}F", command=self.focus_recherche)
-        m.add_cascade(label="Édition", menu=edition)
-        document = self._menu()
-        document.add_command(label="Propriétés…", command=self.fenetre_proprietes)
-        document.add_command(label="Réduire la taille (copie plus légère)…", command=self.reduire)
-        document.add_command(label="Protéger par mot de passe (copie)…", command=self.proteger)
-        images = self._menu()
-        images.add_command(label="Toutes les pages en PNG…", command=lambda: self.exporter_images("png"))
-        images.add_command(label="Toutes les pages en JPEG…", command=lambda: self.exporter_images("jpg"))
-        images.add_command(label="Page affichée en PNG…", command=lambda: self.exporter_images("png", True))
-        document.add_cascade(label="Exporter en images", menu=images)
-        document.add_separator()
-        document.add_command(label="Extraire des pages…", command=self.extraire)
-        document.add_command(label="Insérer un PDF après la page affichée…", command=self.ajouter_pdf)
-        document.add_command(label="Rendre cherchable (OCR des pages scannées)", command=self.rendre_cherchable)
-        document.add_command(label="Ajouter un signet pour la page affichée…", command=self.ajouter_signet)
-        m.add_cascade(label="Document", menu=document)
-        affichage = self._menu()
-        self._remplir_affichage(affichage)
-        m.add_cascade(label="Affichage", menu=affichage)
-        aller = self._menu()
-        aller.add_command(label="Première page", accelerator="Début", command=lambda: self.aller_page(0))
-        aller.add_command(label="Page précédente", accelerator="Page préc.", command=lambda: self.page_voisine(-1))
-        aller.add_command(label="Page suivante", accelerator="Page suiv.", command=lambda: self.page_voisine(1))
-        aller.add_command(label="Dernière page", accelerator="Fin", command=lambda: self.aller_page(10 ** 9))
-        aller.add_command(label="Revenir en arrière", accelerator="Retour arrière", command=self.revenir)
-        m.add_cascade(label="Aller à", menu=aller)
-        m.add_separator()
-        m.add_command(label="★ Faire de l’Anonymiseur mon lecteur PDF par défaut…",
-                      command=self.devenir_lecteur_par_defaut)
-        m.add_command(label="Raccourcis clavier…", command=self.aide_raccourcis)
-        self._sous(m, bouton)
 
     def _remplir_recents(self, m):
         recents = [Path(c) for c in self.app.reglages.get("pdf_recents", [])]
@@ -948,7 +871,7 @@ class LecteurPDF(tk.Frame):
     def verifier_lecteur_par_defaut(self):
         import systeme_pdf
         if getattr(sys, "frozen", False) and systeme_pdf.est_lecteur_par_defaut() is False:
-            self.bouton_defaut.pack(side="right", padx=(0, px(8)))
+            self.statut("Astuce : « Lecteur PDF par défaut » (colonne de gauche, Document) ouvre tous vos PDF ici.")
 
     def devenir_lecteur_par_defaut(self):
         import systeme_pdf
@@ -957,8 +880,6 @@ class LecteurPDF(tk.Frame):
         except Exception as e:  # noqa: BLE001
             message = f"Impossible : {e}"
         messagebox.showinfo("Lecteur PDF par défaut", message, parent=self)
-        if systeme_pdf.est_lecteur_par_defaut():
-            self.bouton_defaut.pack_forget()
 
     # ------------------------------------------------------------ pages (organiser)
 
@@ -1359,7 +1280,7 @@ class LecteurPDF(tk.Frame):
         c.delete("all")
         if self.pdf is None:
             l, h = c.winfo_width(), c.winfo_height()
-            c.create_text(l / 2, h / 2 - px(14), text="Ouvrez des PDF, ou déposez-les ici", fill=self.th.texte,
+            c.create_text(l / 2, h / 2 - px(14), text="Ouvrez ou déposez ici des PDF (ou tout autre document)", fill=self.th.texte,
                           font=self.th.f(15, "bold"))
             c.create_text(l / 2, h / 2 + px(16), text="Lire, annoter, signer, organiser et couper les pages, rendre un "
                                                      "scan cherchable et modifier le texte en gardant la police "
