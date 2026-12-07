@@ -1187,7 +1187,11 @@ def autotest(args):
                     erreurs_tk.append("fermeture de l'essai :\n" + traceback.format_exc())
                 resultat_fenetre["etat_final"] = (essais, app.onglet_actif, app.session is not None,
                                                   getattr(app.espace, "occupe", None), len(app.documents_pdf))
-                app.racine.destroy()
+                try:
+                    app.racine.destroy()
+                except tk_erreur:  # Windows : « can't delete Tcl command » pendant la fermeture — on sort quand même
+                    app.racine.quit()
+            tk_erreur = __import__("tkinter").TclError
             resultat_fenetre = {}
             app.racine.after(7500, fermer_si_pret)
             fini = __import__("threading").Event()
