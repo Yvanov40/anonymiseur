@@ -1082,9 +1082,14 @@ def autotest(args):
             app.racine.after(4200, ouvrir_lecteur)
             def fermer_si_pret(essais=0):
                 # attend que le document ait été déposé (Mac de test lent : le modèle français arrive tard)
-                if (not resultat_fenetre.get("depose") or app.session is None or app.espace.occupe) and essais < 120:
-                    return app.racine.after(500, lambda: fermer_si_pret(essais + 1))
-                resultat_fenetre["documents"] = len(app.session.analyses) if app.session else 0
+                try:
+                    if (not resultat_fenetre.get("depose") or app.session is None or app.espace.occupe) and essais < 120:
+                        return app.racine.after(500, lambda: fermer_si_pret(essais + 1))
+                    resultat_fenetre["documents"] = len(app.session.analyses) if app.session else 0
+                except Exception:  # noqa: BLE001 — l'essai se termine quand même, l'erreur est notée
+                    erreurs_tk.append("fermeture de l'essai :\n" + traceback.format_exc())
+                resultat_fenetre["etat_final"] = (essais, app.onglet_actif, app.session is not None,
+                                                  getattr(app.espace, "occupe", None), len(app.documents_pdf))
                 app.racine.destroy()
             resultat_fenetre = {}
             app.racine.after(7500, fermer_si_pret)
@@ -1093,7 +1098,8 @@ def autotest(args):
             def chien_de_garde():  # interface bloquée (boîte de dialogue, boucle) : on note où, puis on sort en échec
                 if fini.wait(180):
                     return
-                note("ÉCHEC interface bloquée depuis 3 minutes ; piles des fils :")
+                note("ÉCHEC interface bloquée depuis 3 minutes ; erreurs : " + " | ".join(erreurs_tk)[:3000]
+                     + f" ; état : {resultat_fenetre} ; piles des fils :")
                 for ident, cadre in sys._current_frames().items():
                     note(f"--- fil {ident}\n" + "".join(traceback.format_stack(cadre)[-12:]))
                 note("RÉSULTAT : ÉCHEC")
