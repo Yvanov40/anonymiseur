@@ -353,6 +353,13 @@ def effacer(image, boite, fond, encre):
     zone = (max(0, x0 - m), max(0, y0 - m), min(image.width, x1 + m), min(image.height, y1 + m))
     papier = image.crop(zone).filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k)) \
         .filter(ImageFilter.BoxBlur(2))
+    import numpy as np
+    clair = np.asarray(papier.convert("L"), dtype=np.float32)
+    if float(np.percentile(clair, 95) - np.percentile(clair, 5)) < 14:  # papier presque uniforme (scan) : couleur du fond
+        from PIL import Image
+        image.paste(Image.new(image.mode, (x1 - x0, h), fond if image.mode == "RGB" else sum(fond) // 3), (x0, y0),
+                    masque)
+        return
     papier = papier.crop((x0 - zone[0], y0 - zone[1], x0 - zone[0] + (x1 - x0), y0 - zone[1] + h))
     image.paste(papier, (x0, y0), masque)
 
@@ -1362,10 +1369,10 @@ class BanqueGlyphes:
         import numpy as np
         from PIL import Image, ImageFilter
         voulu = self.bord_lettres(fond, encre)
-        if voulu is None or alpha.max() <= 0.02:
+        if voulu is None or voulu < 0.55 or alpha.max() <= 0.02:  # écriture floue (photo) seulement
             return alpha
         n = alpha / max(cible_noir, 1e-3)
-        if self._bord(n) >= voulu - 0.05:
+        if self._bord(n) >= voulu - 0.12:  # seulement si la lettre est nettement plus nette que la page
             return alpha
         meilleur, ecart = alpha, abs(self._bord(n) - voulu)
         marge = 4

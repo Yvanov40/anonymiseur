@@ -151,8 +151,8 @@ class Espace(tk.Frame):
         for w in widgets:
             try:
                 w.drop_target_register(DND_FILES)
-                w.dnd_bind("<<Drop>>", lambda e: self.ajouter_fichiers(self.tk.splitlist(e.data)))
-                w.dnd_bind("<<DropEnter>>", lambda e: self.statut(
+                w.dnd_bind("<<Drop>>", lambda e=None: e is not None and self.ajouter_fichiers(self.tk.splitlist(e.data)))
+                w.dnd_bind("<<DropEnter>>", lambda e=None: self.statut(
                     "Lâchez les documents : ils seront ajoutés et comparés avec ceux déjà ouverts."))
             except Exception:  # noqa: BLE001 — glisser-déposer indisponible : le bouton reste
                 pass

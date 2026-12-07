@@ -378,6 +378,19 @@ def autotest(args):
             note(f"ÉCHEC aller-retour : même code={meme_code}, polo={n_polo}, "
                  f"dossier={sortis5[0].parent if sortis5 else None}, clair={texte_clair[:120]!r}, pages={pages_clair}")
 
+        # --- scans photographiés : morceaux d'une même ligne penchée recollés, lignes voisines laissées à part
+        from ecriture_scan import fusionner_lignes
+        morceaux = [[(110, 276, 190, 292, "Moyennant"), (200, 275, 298, 290, "prix")],      # ligne coupée en deux
+                    [(301, 269, 380, 285, "définitif"), (390, 268, 507, 284, "contrat")],  # (photo inclinée)
+                    [(77, 296, 300, 312, "préliminaire,"), (310, 295, 546, 309, "EUROS")]]  # ligne suivante
+        recolles = fusionner_lignes(morceaux)
+        if sorted(len(g) for g in recolles) == [2, 4] and [m[4] for m in max(recolles, key=len)] == [
+                "Moyennant", "prix", "définitif", "contrat"]:
+            note("OK     scans photographiés : ligne penchée coupée par l’OCR recollée, ligne suivante à part")
+        else:
+            ok = False
+            note(f"ÉCHEC recollage des lignes : {[[m[4] for m in g] for g in recolles]}")
+
         # --- lecteur PDF : n'importe quel fichier est converti en PDF (rendu interne, sans Office ni LibreOffice)
         import conversion_pdf
         dc = dossier / "conversion"
