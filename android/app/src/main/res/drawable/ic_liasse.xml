@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Une feuille (liasse) avec des lignes de texte, dont une masquée par une bande dorée -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M37,34 h22 l8,8 v31 a3,3 0 0 1 -3,3 h-27 a3,3 0 0 1 -3,-3 v-36 a3,3 0 0 1 3,-3 z" />
+    <path android:fillColor="#D5DBE0" android:pathData="M59,34 v6 a2,2 0 0 0 2,2 h6 z" />
+    <path android:fillColor="#0E2D39" android:pathData="M40,48 h20 v2.6 h-20 z M40,55 h14 v2.6 h-14 z M40,69 h18 v2.6 h-18 z" />
+    <path android:fillColor="#A77D2F" android:pathData="M39,61 h25 a1.5,1.5 0 0 1 1.5,1.5 v2 a1.5,1.5 0 0 1 -1.5,1.5 h-25 a1.5,1.5 0 0 1 -1.5,-1.5 v-2 a1.5,1.5 0 0 1 1.5,-1.5 z" />
+</vector>

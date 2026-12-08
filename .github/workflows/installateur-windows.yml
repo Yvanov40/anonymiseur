@@ -120,6 +120,8 @@ jobs:
             **Windows** : téléchargez **Installer-Liasse-${{ steps.version.outputs.version }}.exe** ci-dessous et double-cliquez dessus.
             (« Installer-Anonymiseur-… » est le même fichier, gardé pour la mise à jour automatique des anciennes versions.)
             **Mac** : **Liasse-${{ steps.version.outputs.version }}-Mac.dmg**.
+            **Android** : **Liasse-${{ steps.version.outputs.version }}-Android.apk** (lecture et anonymisation par règles, sans connexion ;
+            ajouté quelques minutes après les autres fichiers). Sur le téléphone : ouvrez le fichier puis autorisez l'installation.
             Aucun droit administrateur, aucun Python à installer : tout est inclus (modèle français, OCR Tesseract).
 
             **Si l'installateur affiche « Impossible d'exécuter un fichier depuis le dossier temporaire »** (poste protégé) :
