@@ -78,13 +78,13 @@ jobs:
             ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true
             adb pull /sdcard/Android/data/fr.liasse.mobile/files/captures ../sortie/captures || true
 
-      - name: Captures dans le journal (aperçu réduit)
+      - name: Captures dans le journal
         if: always()
+        continue-on-error: true
         run: |
           for f in sortie/captures/*.png; do
             [ -f "$f" ] || continue
-            convert "$f" -resize 420x -quality 70 /tmp/c.jpg
-            echo "CAPTURE $(basename "$f") $(base64 -w0 /tmp/c.jpg)"
+            echo "CAPTURE $(basename "$f") $(base64 -w0 "$f")"
           done
 
       - uses: actions/upload-artifact@v4
