@@ -967,6 +967,37 @@ def autotest(args):
             app.racine.after(900, lambda: app.changer_reglage("mode", "sombre"))
             app.racine.after(1200, lambda: app.changer_reglage("palette", "indigo"))
             app.racine.after(2300, lambda: app.changer_reglage("taille", "grande"))
+
+            def essai_panneau(essais=0):  # molette sous la souris (même sans le clavier), clic dehors = fermé
+                resultat_fenetre["personnaliser_essais"] = essais
+                try:
+                    pn = app.panneau
+                    if not pn.winfo_ismapped() and essais < 15:
+                        return app.racine.after(200, lambda: essai_panneau(essais + 1))
+                    pn.update_idletasks()
+                    pn = app.panneau  # recréé si un changement de thème restait à faire
+                    pn.update_idletasks()
+                    toile_p = next(w for w in pn.winfo_children() if w.winfo_class() == "Canvas")
+                    if toile_p.winfo_height() < 100 and essais < 15:
+                        return app.racine.after(250, lambda: essai_panneau(essais + 1))  # pas encore mis en page
+                    avant = toile_p.yview()[0]
+                    x, y = toile_p.winfo_rootx() + 60, toile_p.winfo_rooty() + toile_p.winfo_height() // 2
+                    cible = pn.winfo_containing(x, y) or toile_p
+                    for _ in range(3):
+                        if sys.platform.startswith("linux"):
+                            cible.event_generate("<Button-5>", rootx=x, rooty=y, x=2, y=2)
+                        else:
+                            cible.event_generate("<MouseWheel>", delta=-120, rootx=x, rooty=y, x=2, y=2)
+                    pn.update_idletasks()
+                    defile = toile_p.yview()[0] > avant or toile_p.yview()[1] >= 1.0
+                    if not defile:
+                        defile = (avant, toile_p.yview(), str(pn.winfo_containing(x, y)), pn.winfo_ismapped())
+                    app._panneau_recent = False
+                    app.etat.event_generate("<ButtonPress-1>", x=3, y=3)
+                    resultat_fenetre["personnaliser"] = (defile, not pn.winfo_exists())
+                except Exception:  # noqa: BLE001
+                    resultat_fenetre["personnaliser"] = traceback.format_exc()[-900:]
+                app.racine.after(200, fermer_si_pret)
             def essai_interface_lecteur(lp):
                 """Le lecteur comme lecteur par défaut : sélection à la souris et copie, outils, signature dessinée,
                 tampon glissé, annuler / rétablir au clavier, vues, présentation, signets, liens, fenêtres.
@@ -1185,6 +1216,10 @@ def autotest(args):
                     resultat_fenetre["documents"] = len(app.session.analyses) if app.session else 0
                 except Exception:  # noqa: BLE001 — l'essai se termine quand même, l'erreur est notée
                     erreurs_tk.append("fermeture de l'essai :\n" + traceback.format_exc())
+                if "personnaliser" not in resultat_fenetre:  # dernier essai, au calme : le panneau Personnaliser
+                    resultat_fenetre["personnaliser"] = None
+                    app.ouvrir_personnaliser()
+                    return app.racine.after(600, essai_panneau)
                 resultat_fenetre["etat_final"] = (essais, app.onglet_actif, app.session is not None,
                                                   getattr(app.espace, "occupe", None), len(app.documents_pdf))
                 try:
@@ -1236,6 +1271,12 @@ def autotest(args):
                 elif not erreurs_tk:
                     ok = False
                     note("ÉCHEC lecteur PDF à l’écran : essai non terminé")
+            if resultat_fenetre.get("personnaliser") == (True, True):
+                note("OK     panneau Personnaliser : molette sous la souris, fermé d’un clic dans la fenêtre")
+            else:
+                ok = False
+                note(f"ÉCHEC panneau Personnaliser (défile, fermé) : {resultat_fenetre.get('personnaliser')} "
+                     f"({resultat_fenetre.get('personnaliser_essais')} essais)")
             note(f"OK     interface moderne : thèmes clair/sombre, couleurs, panneau Personnaliser, bannière de "
                  f"mise à jour (glisser-déposer : {'oui' if interface.GLISSER_OK else 'NON'})")
             if not interface.GLISSER_OK:

@@ -1334,6 +1334,18 @@ class Application:
 
     # ------------------------------------------------------------ personnaliser
 
+    def _clic_hors_panneau(self, e):
+        """Clic dans la fenêtre principale pendant que « Personnaliser » est ouvert : le panneau se ferme."""
+        p = self.panneau
+        if p is None or getattr(self, "_panneau_recent", False) or getattr(e, "num", 1) not in (1, 2, 3):
+            return  # (molette sous Linux = boutons 4 et 5 : pas un clic)
+        try:
+            if not p.winfo_exists() or e.widget.winfo_toplevel() is p:
+                return
+            p.destroy()
+        except (tk.TclError, AttributeError):
+            pass
+
     def ouvrir_personnaliser(self, recreer=False):
         """Panneau de réglages de l'apparence et des mises à jour (les changements s'appliquent tout de suite)."""
         position = None
@@ -1342,10 +1354,17 @@ class Application:
                 self.panneau.lift()
                 self.panneau.focus_force()
                 return
-            position = self.panneau.geometry()
+            if self.panneau.winfo_ismapped() and self.panneau.winfo_width() > 100:
+                position = self.panneau.geometry()  # (pas encore affiché : « 1x1+0+0 », on ne le garde pas)
             self.panneau.destroy()
         th = self.th
         p = self.panneau = tk.Toplevel(self.racine)
+        # un clic dans la fenêtre principale ferme le panneau (pas le clic qui vient de l'ouvrir)
+        self._panneau_recent = True
+        self.racine.after(400, lambda: setattr(self, "_panneau_recent", False))
+        if not getattr(self, "_clic_dehors_pose", False):
+            self.racine.bind("<ButtonPress>", self._clic_hors_panneau, add="+")
+            self._clic_dehors_pose = True
         p.title("Personnaliser Liasse")
         p.configure(bg=th.fond)
         p.transient(self.racine)
@@ -1369,9 +1388,25 @@ class Application:
         contenu.bind("<Configure>", lambda e: toile.configure(scrollregion=toile.bbox("all")))
         toile.bind("<Configure>", lambda e: toile.itemconfigure(fenetre, width=e.width))
 
+        panneau = p  # (p désigne plus bas le contenu défilant)
+
         def molette(e):
-            if e.widget.winfo_toplevel() is p:
-                toile.yview_scroll(int(-e.delta / (1 if MAC else 120)) or (-1 if e.num == 4 else 1), "units")
+            # la fenêtre sous la souris décide (sous Windows la molette va à la fenêtre qui a le clavier)
+            try:
+                sous = panneau.winfo_containing(e.x_root, e.y_root)
+                dedans = sous is not None and sous.winfo_toplevel() is panneau
+            except (tk.TclError, KeyError, AttributeError):
+                dedans = False
+            if not dedans or contenu.winfo_height() <= toile.winfo_height():
+                return None
+            if getattr(e, "num", None) in (4, 5):
+                pas = -1 if e.num == 4 else 1
+            else:
+                pas = -1 if e.delta > 0 else 1
+                if not MAC and abs(e.delta) >= 240:
+                    pas *= abs(e.delta) // 120
+            toile.yview_scroll(pas * 2, "units")
+            return "break"
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             p.bind_all(sequence, molette, add="+")
         p.bind("<Destroy>", lambda e: e.widget is p and [p.unbind_all(q) for q in
