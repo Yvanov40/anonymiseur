@@ -112,8 +112,32 @@ class Infobulle:
         self.sortir()
         self.minuterie = self.widget.after(450, self.montrer)
 
+    def sous_la_souris(self):
+        """Vrai si le bouton est encore affiché et que la souris est dessus."""
+        try:
+            w = self.widget
+            if not w.winfo_viewable():
+                return False
+            x, y = w.winfo_pointerxy()
+            return (w.winfo_rootx() <= x < w.winfo_rootx() + w.winfo_width()
+                    and w.winfo_rooty() <= y < w.winfo_rooty() + w.winfo_height())
+        except (tk.TclError, KeyError):
+            return False
+
+    def surveiller(self):
+        """La bulle disparaît dès que son bouton est caché (colonne repliée, mode changé…) ou que la souris
+        l'a quitté sans que Tk le signale."""
+        self.minuterie = None
+        if self.fenetre is None:
+            return
+        if not self.sous_la_souris():
+            return self.sortir()
+        self.minuterie = self.widget.after(250, self.surveiller)
+
     def montrer(self):
         self.minuterie = None
+        if not self.sous_la_souris():
+            return
         try:
             f = tk.Toplevel(self.widget)
             f.wm_overrideredirect(True)
@@ -122,12 +146,16 @@ class Infobulle:
             f.geometry(f"+{self.widget.winfo_rootx() + self.widget.winfo_width() + px(4)}"
                        f"+{self.widget.winfo_rooty()}")
             self.fenetre = f
+            self.minuterie = self.widget.after(250, self.surveiller)
         except tk.TclError:
             self.fenetre = None
 
     def sortir(self, evenement=None):
         if self.minuterie:
-            self.widget.after_cancel(self.minuterie)
+            try:
+                self.widget.after_cancel(self.minuterie)
+            except tk.TclError:
+                pass
             self.minuterie = None
         if self.fenetre is not None:
             try:
