@@ -423,6 +423,23 @@ class Session:
         self.modifie = True
         return etiquette
 
+    def ajouter_bande(self, doc, page, x, y, base):
+        """Pastille de la table (ex. P1) glissée sur la page au point (x, y) : bande de ce code sur le mot visé,
+        ou, à côté du texte, petite zone à étirer (PDF seulement). Renvoie les bandes créées."""
+        mots = [m for m in self.analyses[doc].mots.get(page, [])
+                if m[0] - 1 <= x <= m[2] + 1 and m[1] - 1 <= y <= m[3] + 1]
+        if mots:
+            texte = self.texte_des(mots)
+            etiquette = self.anon.etiquette_comme(base, texte) if texte else A.base_etiquette(base)
+            nouvelles = self._bandes_pour(doc, page, mots, etiquette, texte, "manuel")
+        elif self.analyses[doc].genre == "PDF":
+            nouvelles = [Bande(doc, page, x - 45, y - 7, x + 45, y + 7, A.base_etiquette(base), "", "manuel")]
+            self.bandes += nouvelles
+        else:
+            return []
+        self.modifie = True
+        return nouvelles
+
     def masquer_zone(self, doc, page, x0, y0, x1, y1):
         """Zone dessinée à la main (logo, signature, tampon, photo…)."""
         numeros = [int(re.search(r"\d+", b.base).group()) for b in self.bandes if b.type == "ZONE"]

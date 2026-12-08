@@ -126,6 +126,7 @@ class Espace(tk.Frame):
         self.toile.bind("<ButtonPress-1>", self.appui)
         self.toile.bind("<B1-Motion>", self.glisse)
         self.toile.bind("<ButtonRelease-1>", self.relache)
+        self.toile.bind("<Motion>", self.survol_bord)
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.toile.bind(seq, self.molette)
             self.toile_table.bind(seq, lambda e=None: e is not None and self._molette_table(e))
@@ -464,7 +465,49 @@ class Espace(tk.Frame):
                     return self.session.bandes[int(t[1:])]
         return None
 
+    BORDS = {"g": "sb_h_double_arrow", "d": "sb_h_double_arrow", "h": "sb_v_double_arrow",
+             "b": "sb_v_double_arrow"}
+
+    def bord_sous(self, x, y):
+        """Bord d'une bande (PDF) sous la souris : (bande, côté « g », « d », « h » ou « b »), sinon None."""
+        if self.vide or self.session.analyses[self.doc].genre != "PDF":
+            return None
+        marge = px(4)
+        for b in reversed(self.session.bandes):
+            if b.doc != self.doc or b.page >= len(self.positions):
+                continue
+            y0p, _, x0p, e = self.positions[b.page]
+            x0, y0, x1, y1 = x0p + b.x0 * e, y0p + b.y0 * e, x0p + b.x1 * e, y0p + b.y1 * e
+            if y0 - marge <= y <= y1 + marge:
+                if abs(x - x0) <= marge:
+                    return b, "g"
+                if abs(x - x1) <= marge:
+                    return b, "d"
+            if x0 <= x <= x1:
+                if abs(y - y0) <= marge / 1.5:
+                    return b, "h"
+                if abs(y - y1) <= marge / 1.5:
+                    return b, "b"
+        return None
+
+    def survol_bord(self, e):
+        if self.occupe or getattr(self, "redim", None):
+            return
+        bord = self.bord_sous(self.toile.canvasx(e.x), self.toile.canvasy(e.y))
+        curseur = self.BORDS[bord[1]] if bord else ""
+        if self.toile["cursor"] != curseur:
+            self.toile.configure(cursor=curseur)
+
     def appui(self, e):
+        self.redim = None
+        if not self.vide and not self.occupe:
+            x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
+            bord = self.bord_sous(x, y)
+            if bord:  # bord d'une bande : on l'étire ou la rétrécit
+                b = bord[0]
+                self.redim = (b, bord[1], (b.x0, b.y0, b.x1, b.y1))
+                self.depart = None
+                return
         if self.vide:
             self.depart = None
             if not self.occupe:
@@ -479,6 +522,22 @@ class Espace(tk.Frame):
         self.toile.delete("selection")
 
     def glisse(self, e):
+        if getattr(self, "redim", None):
+            b, cote, _ = self.redim
+            y0p, _, x0p, ech = self.positions[b.page]
+            x = (self.toile.canvasx(e.x) - x0p) / ech
+            y = (self.toile.canvasy(e.y) - y0p) / ech
+            mini = 3
+            if cote == "g":
+                b.x0 = min(x, b.x1 - mini)
+            elif cote == "d":
+                b.x1 = max(x, b.x0 + mini)
+            elif cote == "h":
+                b.y0 = min(y, b.y1 - mini)
+            else:
+                b.y1 = max(y, b.y0 + mini)
+            self.redessiner_bandes()
+            return
         if not self.depart:
             return
         x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
@@ -487,6 +546,14 @@ class Espace(tk.Frame):
                                     fill="", tags="selection")
 
     def relache(self, e):
+        if getattr(self, "redim", None):
+            b, _, avant = self.redim
+            self.redim = None
+            if avant != (b.x0, b.y0, b.x1, b.y1):
+                self.session.modifie = True
+                self.apres_changement()
+                self.statut(f"Bande {A.code_de(b.etiquette)} redimensionnée.")
+            return
         if not self.depart:
             return
         x, y = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
@@ -692,11 +759,81 @@ class Espace(tk.Frame):
         secondaire.pack(fill="x")
         bouton.bind("<Button-1>", lambda e=None, l=ligne: e is not None and self.changer_donnee(
             l["etiquette"], not l["actives"]))  # jamais sans un vrai clic
-        for w in (cadre, code, textes, principal, secondaire):
+        for w in (cadre, textes, principal, secondaire):
             w.bind("<Button-1>", lambda e=None, l=ligne: e is not None and self.aller_a(l["etiquette"]))
+        # la pastille se glisse sur la page pour y poser une bande de ce code (simple clic : voir où)
+        from lecteur_pdf import Infobulle
+        bulle = Infobulle(code, "Glissez la pastille sur la page pour masquer un mot avec ce code (à côté du "
+                                "texte : une zone à étirer par ses bords)", th)
+        code.configure(cursor="fleur")
+        code.bind("<ButtonPress-1>", lambda e, l=ligne, b=bulle: (b.sortir(), self.pastille_appui(e, l)))
+        code.bind("<B1-Motion>", self.pastille_glisse)
+        code.bind("<ButtonRelease-1>", self.pastille_relache)
         for w in (cadre, code, textes, principal, secondaire, bouton):
             for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
                 w.bind(seq, self._molette_table)
+
+    # ------------------------------------------------------------ pastille glissée de la table vers la page
+
+    def pastille_appui(self, e, ligne):
+        self._pastille = {"ligne": ligne, "depart": (e.x_root, e.y_root), "fenetre": None}
+
+    def pastille_glisse(self, e):
+        p = getattr(self, "_pastille", None)
+        if not p:
+            return
+        if p["fenetre"] is None:
+            if abs(e.x_root - p["depart"][0]) + abs(e.y_root - p["depart"][1]) < px(6):
+                return
+            th = self.th
+            couleur = hexa(A.couleur_de(p["ligne"]["etiquette"], self.session.anon))
+            f = tk.Toplevel(self)
+            f.overrideredirect(True)
+            try:
+                f.attributes("-topmost", True)
+                f.attributes("-alpha", 0.9)
+            except tk.TclError:
+                pass
+            tk.Label(f, text=p["ligne"]["code"], bg=couleur, padx=px(10), pady=px(2), font=th.f(9, "bold"),
+                     fg=hexa(A.texte_clair(A.couleur_de(p["ligne"]["etiquette"], self.session.anon)))).pack()
+            p["fenetre"] = f
+            self.statut(f"Lâchez {p['ligne']['code']} sur le mot à masquer (ou sur une zone de la page).")
+        p["fenetre"].geometry(f"+{e.x_root + px(10)}+{e.y_root + px(6)}")
+
+    def pastille_relache(self, e):
+        p, self._pastille = getattr(self, "_pastille", None), None
+        if not p:
+            return
+        if p["fenetre"] is None:  # simple clic : voir où se trouve la donnée
+            return self.aller_a(p["ligne"]["etiquette"])
+        try:
+            p["fenetre"].destroy()
+        except tk.TclError:
+            pass
+        self.deposer_pastille(p["ligne"]["etiquette"], e.x_root, e.y_root)
+
+    def deposer_pastille(self, etiquette, x_root, y_root):
+        """Pose une bande du code « etiquette » là où la pastille a été lâchée (coordonnées écran)."""
+        if self.vide or self.occupe:
+            return []
+        t = self.toile
+        x, y = x_root - t.winfo_rootx(), y_root - t.winfo_rooty()
+        if not (0 <= x < t.winfo_width() and 0 <= y < t.winfo_height()):
+            self.statut("Pastille lâchée hors de la page : rien n’a changé.")
+            return []
+        point = self.point_page(t.canvasx(x), t.canvasy(y))
+        if point is None:
+            self.statut("Pastille lâchée hors de la page : rien n’a changé.")
+            return []
+        nouvelles = self.session.ajouter_bande(self.doc, point[0], point[1], point[2], etiquette)
+        if not nouvelles:
+            self.statut("Lâchez la pastille sur un mot du document.")
+            return []
+        self.apres_changement()
+        b = nouvelles[0]
+        quoi = f"« {self._court(b.valeur, 30)} »" if b.valeur else "une zone (étirez-la par ses bords)"
+        self.statut(f"{A.code_de(b.etiquette)} posé sur {quoi}.")
+        return nouvelles
 
     def aller_a(self, etiquette):
         """Montre l'occurrence suivante de la donnée (dans tous les documents, l'une après l'autre)."""

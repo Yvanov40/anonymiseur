@@ -480,3 +480,107 @@ class Selecteur(tk.Frame):
     def choisir(self, valeur):
         for cle, b in self.boutons.items():
             b.variante("plein" if cle == valeur else self.inactive)
+
+
+class MenuJoli(tk.Toplevel):
+    """Menu déroulant soigné : lignes avec icône, titre et précision en gris (ex. dossier d'un fichier récent),
+    survol coloré. Se ferme au clic à côté, sur Échap ou après un choix."""
+
+    def __init__(self, parent, th, largeur=300):
+        super().__init__(parent)
+        self.th, self.largeur = th, largeur
+        self.withdraw()
+        self.overrideredirect(True)
+        try:
+            self.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        self.configure(bg=th.bordure)
+        self.cadre = tk.Frame(self, bg=th.carte_haute, padx=px(5), pady=px(5))
+        self.cadre.pack(fill="both", expand=True, padx=1, pady=1)
+        self.lignes = []
+        self.bind("<Escape>", lambda e=None: self.fermer())
+        self.bind("<ButtonPress>", self._clic, add="+")
+
+    def titre(self, texte):
+        tk.Label(self.cadre, text=texte.upper(), bg=self.th.carte_haute, fg=self.th.discret,
+                 font=self.th.f(8, "bold"), anchor="w").pack(fill="x", padx=px(8), pady=(px(4), px(2)))
+
+    def separateur(self):
+        tk.Frame(self.cadre, bg=melange(self.th.carte_haute, self.th.bordure, 0.8), height=1).pack(
+            fill="x", padx=px(6), pady=px(4))
+
+    def element(self, texte, commande=None, icone=None, detail=None, actif=True, discret=False):
+        import icones
+        th = self.th
+        fond = th.carte_haute
+        ligne = tk.Frame(self.cadre, bg=fond, cursor="hand2" if actif else "arrow")
+        ligne.pack(fill="x")
+        couleur = th.accent if actif and not discret else th.discret
+        image = icones.icone(icone, couleur, px(18)) if icone else None
+        ic = tk.Label(ligne, image=image, bg=fond, width=px(26)) if image else tk.Label(ligne, bg=fond, width=1)
+        ic.pack(side="left", padx=(px(4), px(6)), pady=px(5))
+        textes = tk.Frame(ligne, bg=fond)
+        textes.pack(side="left", fill="x", expand=True, pady=px(3))
+        parties = [ligne, ic, textes]
+        t = tk.Label(textes, text=texte, bg=fond, fg=th.texte if actif and not discret else th.discret,
+                     font=th.f(10), anchor="w", justify="left")
+        t.pack(fill="x")
+        parties.append(t)
+        if detail:
+            d = tk.Label(textes, text=detail, bg=fond, fg=th.discret, font=th.f(8), anchor="w", justify="left")
+            d.pack(fill="x")
+            parties.append(d)
+        survol = th.accent_doux
+
+        def peindre(couleur):
+            for w in parties:
+                w.configure(bg=couleur)
+
+        if actif:
+            for w in parties:
+                w.bind("<Enter>", lambda e=None: peindre(survol))
+                w.bind("<Leave>", lambda e=None: peindre(fond))
+                w.bind("<ButtonRelease-1>", lambda e=None, c=commande: self.choisir(c))
+        self.lignes.append(ligne)
+        return ligne
+
+    def choisir(self, commande):
+        self.fermer()
+        if commande is not None:
+            commande()
+
+    def _clic(self, e):
+        """Avec la capture de la souris, tous les clics arrivent ici : un clic hors du menu le ferme."""
+        x, y = e.x_root - self.winfo_rootx(), e.y_root - self.winfo_rooty()
+        if not (0 <= x < self.winfo_width() and 0 <= y < self.winfo_height()):
+            self.fermer()
+
+    def montrer(self, x, y):
+        self.update_idletasks()
+        l = max(px(self.largeur), self.winfo_reqwidth())
+        h = self.winfo_reqheight()
+        x = max(0, min(x, self.winfo_screenwidth() - l - px(4)))
+        if y + h > self.winfo_screenheight() - px(40):
+            y = max(0, y - h)
+        self.geometry(f"{l}x{h}+{x}+{y}")
+        self.deiconify()
+        self.lift()
+        try:
+            self.grab_set()
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def montrer_sous(self, widget):
+        self.montrer(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height() + px(2))
+
+    def montrer_a_cote(self, widget):
+        self.montrer(widget.winfo_rootx() + widget.winfo_width() + px(4), widget.winfo_rooty())
+
+    def fermer(self):
+        try:
+            self.grab_release()
+            self.destroy()
+        except tk.TclError:
+            pass

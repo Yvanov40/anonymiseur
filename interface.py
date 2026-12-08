@@ -19,6 +19,7 @@ ICI = Path(__file__).resolve().parent
 sys.path.insert(0, str(ICI))
 
 import echelle  # noqa: E402
+import icones  # noqa: E402
 import theme  # noqa: E402
 from echelle import px  # noqa: E402
 from theme import Bouton, Carte, Interrupteur, Selecteur  # noqa: E402
@@ -37,14 +38,15 @@ TYPES_FICHIERS = [("Documents pris en charge", "*.pdf *.docx *.doc *.xlsx *.xlsm
 
 
 class ElementRail(tk.Frame):
-    """Commande de la colonne de gauche : icône et texte cliquables, grisés quand elle n'est pas disponible."""
+    """Commande de la colonne de gauche : icône dessinée et texte cliquables, grisés quand elle n'est pas
+    disponible."""
 
     def __init__(self, parent, th, icone, texte, commande, fond, aide=None):
         import inspect
-        self.th, self.commande, self.fond, self.actif = th, commande, fond, True
+        self.th, self.commande, self.fond, self.actif, self.nom_icone = th, commande, fond, True, icone
         super().__init__(parent, bg=fond, cursor="hand2")
-        self.icone = tk.Label(self, text=icone, bg=fond, fg=th.accent, font=th.f(10), width=2, anchor="center")
-        self.icone.pack(side="left", padx=(px(4), px(4)), pady=px(3))
+        self.icone = tk.Label(self, image=icones.icone(icone, th.accent, px(17)), bg=fond, width=px(22))
+        self.icone.pack(side="left", padx=(px(4), px(7)), pady=px(4))
         self.texte = tk.Label(self, text=texte, bg=fond, fg=th.texte, font=th.f(10), anchor="w")
         self.texte.pack(side="left", fill="x", expand=True, pady=px(3))
         self.survol = theme.melange(fond, th.texte, 0.07)
@@ -55,7 +57,7 @@ class ElementRail(tk.Frame):
         if aide:
             from lecteur_pdf import Infobulle
             Infobulle(self.texte, aide, th)
-        try:  # une commande à un paramètre reçoit l'élément (menu ouvert juste dessous)
+        try:  # une commande à un paramètre reçoit l'élément (menu ouvert juste à côté)
             self.avec_widget = len(inspect.signature(commande).parameters) == 1
         except (TypeError, ValueError):
             self.avec_widget = False
@@ -83,128 +85,212 @@ class ElementRail(tk.Frame):
     def activer(self, actif=True):
         self.actif = actif
         self.texte.configure(fg=self.th.texte if actif else self.th.discret)
-        self.icone.configure(fg=self.th.accent if actif else self.th.discret)
+        self.icone.configure(image=icones.icone(self.nom_icone, self.th.accent if actif else self.th.discret, px(17)))
         for w in (self, self.icone, self.texte):
             w.configure(cursor="hand2" if actif else "arrow")
 
 
+class ChoixMode(tk.Canvas):
+    """Interrupteur à deux positions « Lecture | Anonymiser » : on change de mode de travail, pas une simple
+    commande. La position active est une pilule pleine (couleur principale)."""
+
+    MODES = (("pdf", "lire", "Lecture"), ("anonymiser", "anonymiser", "Anonymiser"))
+
+    def __init__(self, parent, app):
+        self.app, self.th = app, app.th
+        fond = parent["bg"]
+        super().__init__(parent, height=px(38), bg=fond, highlightthickness=0, bd=0, cursor="hand2")
+        self.fond = fond
+        self.valeur = app.onglet_actif if app.onglet_actif in ("pdf", "anonymiser") else "pdf"
+        self.survol = None
+        self.bind("<Configure>", lambda e=None: self.dessiner())
+        self.bind("<Button-1>", self.clic)
+        self.bind("<Motion>", self._bouger)
+        self.bind("<Leave>", lambda e=None: self._bouger(None))
+
+    def _bouger(self, e):
+        s = None if e is None else (0 if e.x < self.winfo_width() / 2 else 1)
+        if s != self.survol:
+            self.survol = s
+            self.dessiner()
+
+    def dessiner(self):
+        import tkinter.font as tkfont
+        th, l, h = self.th, self.winfo_width(), int(self["height"])
+        if l < 20:
+            return
+        self.delete("all")
+        self._images = [theme.photo(theme.image_pilule(l, h, theme.melange(self.fond, th.texte, 0.08), self.fond,
+                                                       h // 2))]
+        self.create_image(0, 0, image=self._images[0], anchor="nw")
+        police = th.f(10, "bold")
+        mesure = tkfont.Font(font=police)
+        moitie = l / 2
+        for k, (cle, icone, texte) in enumerate(self.MODES):
+            actif = cle == self.valeur
+            x0 = k * moitie
+            if actif or self.survol == k:
+                couleur = th.accent if actif else theme.melange(self.fond, th.texte, 0.15)
+                img = theme.photo(theme.image_pilule(int(moitie) - px(6), h - px(6), couleur,
+                                                     theme.melange(self.fond, th.texte, 0.08), (h - px(6)) // 2))
+                self._images.append(img)
+                self.create_image(x0 + px(3), px(3), image=img, anchor="nw")
+            encre = th.sur_accent if actif else th.texte
+            largeur_texte = mesure.measure(texte)
+            avec_icone = largeur_texte + px(22) < moitie - px(10)
+            debut = x0 + (moitie - largeur_texte - (px(21) if avec_icone else 0)) / 2
+            if avec_icone:
+                self.create_image(debut, h / 2, image=icones.icone(icone, encre, px(16)), anchor="w")
+                debut += px(21)
+            self.create_text(debut, h / 2, text=texte, anchor="w", fill=encre, font=police)
+
+    def clic(self, e=None):
+        self.clic_mode(self.MODES[0 if e is None or e.x < self.winfo_width() / 2 else 1][0])
+
+    def clic_mode(self, cle):
+        if cle == self.app.onglet_actif:
+            return
+        if cle == "anonymiser":
+            self.app.entrer_anonymisation()
+        else:
+            self.app.afficher_onglet("pdf")
+
+    def choisir(self, valeur):
+        self.valeur = valeur
+        self.dessiner()
+
+
 class RailFonctions(tk.Frame):
     """Colonne de gauche : toutes les commandes, rangées en groupes dépliables (Fichier, Organiser, Pages,
-    Commentaires, Document, Anonymiser). Déplier « Anonymiser » affiche en plus les bandes proposées et la table
-    de correspondance des documents ouverts ; le replier revient à la lecture."""
+    Commentaires, Document). En mode « Anonymiser » (interrupteur en haut de la colonne), les commandes
+    d'anonymisation s'affichent en premier, sur fond coloré."""
 
-    ICONES = {"Fichier": "📄", "Organiser": "⧉", "Pages": "▤", "Commentaires": "💬", "Document": "⚙",
-              "Anonymiser": "🕶"}
+    ICONES = {"Fichier": "fichier", "Organiser": "organiser", "Pages": "pages", "Commentaires": "commentaires",
+              "Document": "document", "Anonymiser": "anonymiser"}
 
     def __init__(self, parent, app):
         self.app, self.th = app, app.th
         fond = self.fond = parent["bg"]
         super().__init__(parent, bg=fond)
-        self.groupes, self.elements = {}, {}
+        self.groupes, self.elements, self.cadres, self._entetes = {}, {}, {}, {}
         replies = app.reglages.setdefault("rail_replies", ["Document", "Pages"])
         L = app.action_lecteur
         groupes = [
-            ("Fichier", [("📂", "Ouvrir…", lambda: L("choisir", rester=True)),
-                         ("🕘", "Récents  ▾", lambda w: L("menu_recents", w, rester=True)),
-                         ("💾", "Enregistrer", lambda: L("enregistrer", rester=True)),
-                         ("⤓", "Enregistrer sous…", lambda: L("enregistrer_sous", rester=True)),
-                         ("⇊", "Tout enregistrer…", lambda: L("enregistrer_tout", rester=True),
+            ("Anonymiser", [("exporter", "Exporter les documents…", app.exporter_anonymises,
+                             "Un document anonymisé par document ouvert ; un document renommé garde son nom"),
+                            ("options", "Options de détection…", app.ouvrir_options),
+                            ("copier", "Copier les résultats", app.copier_resultats),
+                            ("dossier", "Dossier des résultats", app.ouvrir_dossier),
+                            ("voir", "Voir les résultats ici", app.resultats_dans_lecteur),
+                            ("remettre", "Remettre les vrais noms…", app.choisir_remise)]),
+            ("Fichier", [("ouvrir", "Ouvrir…", lambda: L("choisir", rester=True)),
+                         ("recents", "Récents", lambda w: L("menu_recents", w, rester=True)),
+                         ("enregistrer", "Enregistrer", lambda: L("enregistrer", rester=True)),
+                         ("enregistrer_sous", "Enregistrer sous…", lambda: L("enregistrer_sous", rester=True)),
+                         ("tout_enregistrer", "Tout enregistrer…", lambda: L("enregistrer_tout", rester=True),
                           "Enregistre tous les documents modifiés ; les nouveaux PDF vont, sous leur nom, dans un "
                           "dossier choisi une fois"),
-                         ("✎", "Renommer…", lambda: L("renommer", rester=True),
+                         ("renommer", "Renommer…", lambda: L("renommer", rester=True),
                           "Renomme le document affiché (aussi : double-clic sur son nom, à droite) ; l’export "
                           "anonymisé garde ce nom"),
-                         ("🖨", "Imprimer…", lambda: L("imprimer", rester=True)),
-                         ("✕", "Fermer le document", lambda: L("fermer_document", rester=True)),
-                         ("✖", "Tout fermer", app.tout_fermer)]),
-            ("Organiser", [("⧉", "Combiner des PDF…", lambda: L("combiner", rester=True),
+                         ("imprimer", "Imprimer…", lambda: L("imprimer", rester=True)),
+                         ("fermer", "Fermer le document", lambda: L("fermer_document", rester=True)),
+                         ("tout_fermer", "Tout fermer", app.tout_fermer)]),
+            ("Organiser", [("combiner", "Combiner des PDF…", lambda: L("combiner", rester=True),
                             "Réunit plusieurs PDF en un seul, dans l’ordre choisi"),
-                           ("✂", "Fractionner le PDF…", lambda: L("fractionner_pdf", rester=True),
+                           ("fractionner", "Fractionner le PDF…", lambda: L("fractionner_pdf", rester=True),
                             "Découpe le PDF en plusieurs fichiers : toutes les N pages, aux pages choisies, page par "
                             "page ou par signet"),
-                           ("⇱", "Extraire des pages…", lambda: L("extraire")),
-                           ("＋", "Insérer un PDF…", lambda: L("ajouter_pdf"))]),
-            ("Pages", [("↺", "Pivoter à gauche", lambda: L("action_page", "gauche")),
-                       ("↻", "Pivoter à droite", lambda: L("action_page", "pivoter")),
-                       ("▢", "Page blanche après", lambda: L("action_page", "blanche")),
-                       ("🗑", "Supprimer la page", lambda: L("action_page", "supprimer"))]),
-            ("Commentaires", [("☰", "Liste des commentaires", lambda: L("choisir_panneau", "commentaires")),
-                              ("💬", "Ajouter une note", lambda: L("choisir_outil", "note")),
-                              ("🖍", "Surligner", lambda: L("choisir_outil", "surligner")),
-                              ("📋", "Copier les commentaires", lambda: L("copier_commentaires"))]),
-            ("Document", [("⌕", "OCR : rendre cherchable", lambda: L("rendre_cherchable")),
-                          ("🔖", "Ajouter un signet", lambda: L("ajouter_signet")),
-                          ("ⓘ", "Propriétés…", lambda: L("fenetre_proprietes")),
-                          ("⇲", "Réduire la taille…", lambda: L("reduire")),
-                          ("🔒", "Protéger par mot de passe…", lambda: L("proteger")),
-                          ("🖼", "Exporter en images  ▾", self.menu_images),
-                          ("★", "Lecteur PDF par défaut", lambda: L("devenir_lecteur_par_defaut")),
-                          ("⌨", "Raccourcis clavier", lambda: L("aide_raccourcis"))]),
-            ("Anonymiser", [("⤴", "Exporter les documents…", app.exporter_anonymises,
-                             "Un document anonymisé par document ouvert ; un document renommé garde son nom"),
-                            ("⚙", "Options de détection…", app.ouvrir_options),
-                            ("📋", "Copier les résultats", app.copier_resultats),
-                            ("📁", "Dossier des résultats", app.ouvrir_dossier),
-                            ("👁", "Voir les résultats ici", app.resultats_dans_lecteur),
-                            ("↺", "Remettre les vrais noms…", app.choisir_remise),
-                            ("←", "Revenir à la lecture", lambda: app.afficher_onglet("pdf"))]),
+                           ("extraire", "Extraire des pages…", lambda: L("extraire")),
+                           ("inserer", "Insérer un PDF…", lambda: L("ajouter_pdf"))]),
+            ("Pages", [("pivoter_gauche", "Pivoter à gauche", lambda: L("action_page", "gauche")),
+                       ("pivoter_droite", "Pivoter à droite", lambda: L("action_page", "pivoter")),
+                       ("page_blanche", "Page blanche après", lambda: L("action_page", "blanche")),
+                       ("supprimer", "Supprimer la page", lambda: L("action_page", "supprimer"))]),
+            ("Commentaires", [("liste", "Liste des commentaires", lambda: L("choisir_panneau", "commentaires")),
+                              ("note", "Ajouter une note", lambda: L("choisir_outil", "note")),
+                              ("surligner", "Surligner", lambda: L("choisir_outil", "surligner")),
+                              ("copier", "Copier les commentaires", lambda: L("copier_commentaires"))]),
+            ("Document", [("ocr", "OCR : rendre cherchable", lambda: L("rendre_cherchable")),
+                          ("signet", "Ajouter un signet", lambda: L("ajouter_signet")),
+                          ("proprietes", "Propriétés…", lambda: L("fenetre_proprietes")),
+                          ("reduire", "Réduire la taille…", lambda: L("reduire")),
+                          ("proteger", "Protéger par mot de passe…", lambda: L("proteger")),
+                          ("images", "Exporter en images", self.menu_images),
+                          ("defaut", "Lecteur PDF par défaut", lambda: L("devenir_lecteur_par_defaut")),
+                          ("clavier", "Raccourcis clavier", lambda: L("aide_raccourcis"))]),
         ]
         for nom, actions in groupes:
-            replie = (app.onglet_actif != "anonymiser") if nom == "Anonymiser" else nom in replies
-            self.groupe(nom, actions, replie)
+            self.groupe(nom, actions, nom in replies)
+        self.choisir(app.onglet_actif)
         app.bouton_copier = self.elements["Copier les résultats"]
         app.bouton = self.elements["Dossier des résultats"]
 
     def groupe(self, nom, actions, replie):
         th = self.th
-        cadre = tk.Frame(self, bg=self.fond)
-        cadre.pack(fill="x", padx=(px(8), px(6)), pady=(0, px(1)))
         anonymiser = nom == "Anonymiser"
-        tk.Frame(cadre, bg=th.bordure if anonymiser else theme.melange(self.fond, th.bordure, 0.5),
-                 height=1).pack(fill="x", pady=(px(6) if anonymiser else px(2), px(2)))
-        entete = tk.Frame(cadre, bg=self.fond, cursor="hand2")
-        entete.pack(fill="x")
-        icone = tk.Label(entete, text=self.ICONES.get(nom, ""), bg=self.fond, fg=th.discret, font=th.f(10),
-                         width=2, anchor="center")
-        icone.pack(side="left", padx=(px(4), px(4)), pady=px(4))
-        titre = tk.Label(entete, text=nom.upper(), bg=self.fond, fg=th.discret, font=th.f(8, "bold"), anchor="w")
+        fond = theme.melange(self.fond, th.accent, 0.10) if anonymiser else self.fond
+        cadre = tk.Frame(self, bg=fond)
+        cadre.pack(fill="x", padx=(px(8), px(6)), pady=(px(2), px(4)) if anonymiser else (0, px(1)))
+        if not anonymiser:
+            tk.Frame(cadre, bg=theme.melange(self.fond, th.bordure, 0.5), height=1).pack(fill="x", pady=(px(2), px(2)))
+        entete = tk.Frame(cadre, bg=fond, cursor="arrow" if anonymiser else "hand2")
+        entete.pack(fill="x", pady=(px(4), 0) if anonymiser else 0)
+        icone = tk.Label(entete, image=icones.icone(self.ICONES[nom], th.discret, px(15)), bg=fond, width=px(22))
+        icone.pack(side="left", padx=(px(4), px(7)), pady=px(4))
+        titre = tk.Label(entete, text="Anonymisation" if anonymiser else nom, bg=fond,
+                         fg=th.accent if anonymiser else th.discret, font=th.f(9, "bold"), anchor="w")
         titre.pack(side="left", fill="x", expand=True)
-        fleche = tk.Label(entete, bg=self.fond, fg=th.discret, font=th.f(9), anchor="e")
-        fleche.pack(side="right", padx=(0, px(4)))
-        survol = theme.melange(self.fond, th.texte, 0.05)
-        parties = (entete, icone, titre, fleche)
-        for w in parties:
-            w.bind("<Button-1>", lambda e=None: self.basculer(nom))
-            w.bind("<Enter>", lambda e=None: [x.configure(bg=survol) for x in parties])
-            w.bind("<Leave>", lambda e=None: [x.configure(bg=self.fond) for x in parties])
-        corps = tk.Frame(cadre, bg=self.fond)
+        fleche = tk.Label(entete, bg=fond)
+        fleche.pack(side="right", padx=(0, px(6)))
+        if not anonymiser:
+            survol = theme.melange(self.fond, th.texte, 0.05)
+            parties = (entete, icone, titre, fleche)
+            for w in parties:
+                w.bind("<Button-1>", lambda e=None: self.basculer(nom))
+                w.bind("<Enter>", lambda e=None: [x.configure(bg=survol) for x in parties])
+                w.bind("<Leave>", lambda e=None: [x.configure(bg=self.fond) for x in parties])
+        corps = tk.Frame(cadre, bg=fond)
         for icone_element, texte, commande, *aide in actions:
-            e = ElementRail(corps, th, icone_element, texte, commande, self.fond, aide[0] if aide else None)
+            e = ElementRail(corps, th, icone_element, texte, commande, fond, aide[0] if aide else None)
             e.pack(fill="x", padx=(px(4), 0))
             self.elements[texte] = e
         self.groupes[nom] = (entete, corps)
-        self._entetes = getattr(self, "_entetes", {})
+        self.cadres[nom] = cadre
         self._entetes[nom] = (icone, titre, fleche)
         self.montrer(nom, not replie)
 
     def montrer(self, nom, ouvert):
         entete, corps = self.groupes[nom]
         icone, titre, fleche = self._entetes[nom]
-        fleche.configure(text="⌄" if ouvert else "›")
-        couleur = (self.th.accent if ouvert else self.th.texte) if nom == "Anonymiser" else \
-            (self.th.texte if ouvert else self.th.discret)
-        for w in (icone, titre, fleche):
-            w.configure(fg=couleur)
+        th = self.th
+        if nom == "Anonymiser":  # le groupe entier n'existe qu'en mode Anonymiser
+            cadre = self.cadres[nom]
+            if ouvert and not cadre.winfo_manager():
+                autres = [c for n, c in self.cadres.items() if n != nom and c.winfo_manager()]
+                cadre.pack(fill="x", padx=(px(8), px(6)), pady=(px(2), px(4)), **({"before": autres[0]} if autres else {}))
+            elif not ouvert:
+                cadre.pack_forget()
+            icone.configure(image=icones.icone("anonymiser", th.accent, px(15)))
+            if not corps.winfo_manager():
+                corps.pack(fill="x", pady=(0, px(6)))
+            return
+        couleur = th.texte if ouvert else th.discret
+        fleche.configure(image=icones.icone("chevron_bas" if ouvert else "chevron_droite", th.discret, px(13)))
+        icone.configure(image=icones.icone(self.ICONES[nom], couleur, px(15)))
+        titre.configure(fg=couleur)
         if ouvert and not corps.winfo_ismapped():
             corps.pack(fill="x", pady=(0, px(4)))
         elif not ouvert:
             corps.pack_forget()
 
     def ouvert(self, nom):
+        if nom == "Anonymiser":
+            return self.cadres[nom].winfo_manager() != ""
         return self.groupes[nom][1].winfo_manager() != ""
 
     def basculer(self, nom):
-        if nom == "Anonymiser":  # déplier = afficher l'anonymisation, replier = revenir à la lecture
+        if nom == "Anonymiser":  # afficher l'anonymisation, ou revenir à la lecture
             return self.app.entrer_anonymisation() if not self.ouvert(nom) else self.app.afficher_onglet("pdf")
         ouvert = not self.ouvert(nom)
         self.montrer(nom, ouvert)
@@ -219,16 +305,21 @@ class RailFonctions(tk.Frame):
             pass
 
     def choisir(self, valeur):
-        """Fonction affichée : « Anonymiser » déplié pendant l'anonymisation, replié pendant la lecture."""
+        """Mode affiché : commandes d'anonymisation visibles pendant l'anonymisation seulement."""
         self.montrer("Anonymiser", valeur == "anonymiser")
 
     def menu_images(self, widget):
-        lp, a = self.app.lecteur_pdf, self.app.action_lecteur
-        m = lp._menu()
-        m.add_command(label="Toutes les pages en PNG…", command=lambda: a("exporter_images", "png"))
-        m.add_command(label="Toutes les pages en JPEG…", command=lambda: a("exporter_images", "jpg"))
-        m.add_command(label="Page affichée en PNG…", command=lambda: a("exporter_images", "png", True))
-        lp._sous(m, widget)
+        a = self.app.action_lecteur
+        m = theme.MenuJoli(self, self.th, largeur=270)
+        m.titre("Exporter en images")
+        m.element("Toutes les pages en PNG", lambda: a("exporter_images", "png"), icone="png",
+                  detail="Sans perte, idéal pour le texte")
+        m.element("Toutes les pages en JPEG", lambda: a("exporter_images", "jpg"), icone="images",
+                  detail="Fichiers plus légers, idéal pour les photos")
+        m.element("Page affichée en PNG", lambda: a("exporter_images", "png", True), icone="page",
+                  detail="Seulement la page à l’écran")
+        m.montrer_a_cote(widget)
+        return m
 
 
 class ColonneDefilante(tk.Frame):
@@ -424,16 +515,19 @@ class Application:
         # à droite. « Anonymiser » (à gauche) montre les bandes proposées et ajoute la table de correspondance.
         corps = tk.Frame(self.racine, bg=th.fond)
         corps.pack(fill="both", expand=True)
-        fond_rail = theme.melange(th.fond, th.texte, 0.04)
-        rail = ColonneDefilante(corps, fond_rail)
-        rail.configure(width=px(212))
-        rail.pack_propagate(False)  # largeur fixe
-        rail.pack(side="left", fill="y")
-        tk.Label(rail.interieur, text="Fonctions", bg=fond_rail, fg=th.discret, font=th.f(9, "bold"),
-                 anchor="w").pack(fill="x", padx=px(12), pady=(px(12), px(4)))
+        fond_rail = self.fond_rail = theme.melange(th.fond, th.texte, 0.04)
+        # Colonne de gauche : titre et réglages, choix du mode, commandes ; masquable et redimensionnable
+        self.rail_cadre = tk.Frame(corps, bg=fond_rail, width=px(self.largeur_rail()))
+        self.rail_cadre.pack_propagate(False)
+        self.construire_tete(self.rail_cadre)
+        rail = ColonneDefilante(self.rail_cadre, fond_rail)
+        rail.pack(fill="both", expand=True)
+        self.rail_replie = self.construire_rail_replie(corps)
+        self.poignee = self.construire_poignee(corps)
+        self.poignee.pack(side="left", fill="y")
+        self.montrer_rail(not self.reglages.get("rail_cache", False), enregistrer=False)
         contenu = tk.Frame(corps, bg=th.fond)
         contenu.pack(side="left", fill="both", expand=True)
-        self.construire_bandeau(contenu)
 
         # Barre d'état : avancement, messages du lecteur, « premier plan »
         pied = tk.Frame(contenu, bg=th.fond)
@@ -455,7 +549,7 @@ class Application:
         self.espace = lecteur.Espace(self.lecteur_pdf.corps, self, colonne=self.lecteur_pdf.corps)
 
         self.onglets = RailFonctions(rail.interieur, self)
-        self.onglets.pack(fill="x")
+        self.onglets.pack(fill="x", pady=(px(4), 0))
         rail.lier()
         self.bouton_copier.activer(bool(self.resultats))
         self.bouton.activer(bool(self.dernier_dossier))
@@ -532,39 +626,147 @@ class Application:
         if fichiers:
             self.ajouter_remise(fichiers)
 
-    def construire_bandeau(self, parent):
-        """Bandeau en dégradé : titre, version, bouton « Personnaliser »."""
-        th = self.th
-        h = px(76) + round((th.taille - 1) * px(20))
-        self.bandeau = tk.Canvas(parent, height=h, highlightthickness=0, bd=0, bg=th.bandeau_haut)
-        self.bandeau.pack(fill="x")
+    # ------------------------------------------------------------ colonne de gauche
 
-        def dessiner(evenement=None):
-            c = self.bandeau
-            l = c.winfo_width()
-            if l < 10:
-                return
+    def largeur_rail(self):
+        try:
+            return max(170, min(380, int(self.reglages.get("rail_largeur", 220))))
+        except (TypeError, ValueError):
+            return 220
+
+    def construire_tete(self, parent):
+        """Haut de la colonne : logo, nom, version, Personnaliser, masquer la colonne ; puis le choix du mode."""
+        from lecteur_pdf import Infobulle
+        th, fond = self.th, parent["bg"]
+        tete = tk.Frame(parent, bg=fond)
+        tete.pack(fill="x", padx=(px(12), px(6)), pady=(px(12), px(8)))
+        logo = tk.Label(tete, image=icones.icone("liasse", th.accent, px(24)), bg=fond)
+        logo.pack(side="left")
+        tk.Label(tete, text="Liasse", bg=fond, fg=th.texte, font=th.f(15, "bold")).pack(side="left", padx=(px(7), 0))
+        tk.Label(tete, text=self.numero, bg=th.accent_doux, fg=th.accent, font=th.f(8, "bold"), padx=px(5),
+                 pady=0).pack(side="left", padx=(px(6), 0), pady=(px(3), 0))
+        Infobulle(logo, "Lecteur de documents et anonymisation : tout reste sur cet ordinateur, rien n’est "
+                        "envoyé sur Internet.", th)
+        masquer = self.bouton_icone(tete, "chevron_gauche", lambda: self.montrer_rail(False),
+                                    "Masquer la colonne (la languette à droite la redimensionne)", fond)
+        masquer.pack(side="right")
+        self.bouton_personnaliser = self.bouton_icone(tete, "personnaliser", self.ouvrir_personnaliser,
+                                                      "Personnaliser : couleurs, police, taille, mises à jour", fond)
+        self.bouton_personnaliser.pack(side="right", padx=(0, px(2)))
+        self.choix_mode = ChoixMode(parent, self)
+        self.choix_mode.pack(fill="x", padx=(px(10), px(8)), pady=(0, px(6)))
+
+    def bouton_icone(self, parent, icone, commande, aide, fond, couleur=None, taille=18):
+        """Petit bouton carré à icône (survol coloré, bulle d'aide)."""
+        from lecteur_pdf import Infobulle
+        th = self.th
+        b = tk.Label(parent, image=icones.icone(icone, couleur or th.discret, px(taille)), bg=fond, cursor="hand2",
+                     width=px(28), height=px(28))
+        survol = theme.melange(fond, th.texte, 0.09)
+        b.bind("<Enter>", lambda e=None: b.configure(bg=survol))
+        b.bind("<Leave>", lambda e=None: b.configure(bg=fond))
+        b.bind("<Button-1>", lambda e=None: commande())
+        Infobulle(b, aide, th)
+        return b
+
+    def construire_rail_replie(self, corps):
+        """Colonne masquée : fine bande d'icônes (rouvrir, modes, Personnaliser)."""
+        th, fond = self.th, self.fond_rail
+        bande = tk.Frame(corps, bg=fond, width=px(44))
+        self.bouton_icone(bande, "liasse", lambda: self.montrer_rail(True), "Afficher la colonne des fonctions",
+                          fond, th.accent, 22).pack(pady=(px(12), px(4)))
+        self.bouton_icone(bande, "chevron_droite", lambda: self.montrer_rail(True),
+                          "Afficher la colonne des fonctions", fond).pack(pady=px(2))
+        tk.Frame(bande, bg=th.bordure, height=1, width=px(24)).pack(pady=px(6))
+        self.modes_replies = {}
+        for cle, icone, texte in ChoixMode.MODES:
+            b = self.bouton_icone(bande, icone, lambda c=cle: self.choix_mode.clic_mode(c), texte, fond)
+            b.pack(pady=px(2))
+            self.modes_replies[cle] = (b, icone)
+        tk.Frame(bande, bg=th.bordure, height=1, width=px(24)).pack(pady=px(6))
+        self.bouton_icone(bande, "personnaliser", self.ouvrir_personnaliser, "Personnaliser", fond).pack(pady=px(2))
+        self.peindre_modes_replies()
+        return bande
+
+    def peindre_modes_replies(self):
+        th = self.th
+        for cle, (b, icone) in getattr(self, "modes_replies", {}).items():
+            actif = cle == (self.onglet_actif if self.onglet_actif in ("pdf", "anonymiser") else "pdf")
+            fond = th.accent if actif else self.fond_rail
+            b.configure(bg=fond, image=icones.icone(icone, th.sur_accent if actif else th.discret, px(18)))
+            b.bind("<Leave>", lambda e=None, w=b, f=fond: w.configure(bg=f))
+
+    def construire_poignee(self, corps):
+        """Languette entre la colonne et le document : glisser pour élargir ou rétrécir (jusqu'à la masquer),
+        cliquer pour masquer ou afficher."""
+        th = self.th
+        c = tk.Canvas(corps, width=px(9), bg=self.fond_rail, highlightthickness=0, bd=0,
+                      cursor="sb_h_double_arrow")
+        self._poignee_survol = False
+
+        def dessiner(e=None):
             c.delete("all")
-            self._degrade = theme.photo(theme.image_degrade(l, h, th.bandeau_haut, th.bandeau_bas))
-            c.create_image(0, 0, image=self._degrade, anchor="nw")
-            blanc = th.sur_bandeau
-            c.create_text(px(20), px(10), text="Liasse", anchor="nw", fill=blanc, font=th.f(18, "bold"))
-            c.create_text(px(21), h - px(10), anchor="sw", fill=theme.melange(blanc, th.bandeau_haut, 0.25),
-                          font=th.f(9), text="Lecteur de documents et anonymisation · tout reste sur cet ordinateur, "
-                                             "rien n’est envoyé sur Internet.")
-            # pastille de version + bouton Personnaliser (en haut à droite)
-            self._img_version = theme.photo(theme.image_pilule(px(46), px(22), theme.melange(th.bandeau_haut, "#ffffff", 0.2),
-                                                               theme.melange(th.bandeau_haut, th.bandeau_bas, 0.8),
-                                                               px(11)))
-            x = l - px(16)
-            bouton = c.create_text(x, px(26), anchor="e", text="⚙  Personnaliser", fill=blanc, font=th.f(10, "bold"))
-            x0 = c.bbox(bouton)[0] - px(12)
-            c.create_image(x0, px(26), image=self._img_version, anchor="e")
-            c.create_text(x0 - px(23), px(26), text=self.numero, fill=blanc, font=th.f(9, "bold"))
-            c.tag_bind(bouton, "<Button-1>", lambda e: self.ouvrir_personnaliser())
-            c.tag_bind(bouton, "<Enter>", lambda e: c.configure(cursor="hand2"))
-            c.tag_bind(bouton, "<Leave>", lambda e: c.configure(cursor=""))
-        self.bandeau.bind("<Configure>", dessiner)
+            h = c.winfo_height()
+            couleur = th.accent if self._poignee_survol else theme.melange(self.fond_rail, th.texte, 0.22)
+            c.create_line(px(9) - 1, 0, px(9) - 1, h, fill=theme.melange(self.fond_rail, th.bordure, 0.7))
+            m, l = h / 2, px(22)
+            c.create_line(px(4), m - l, px(4), m + l, fill=couleur, width=px(4), capstyle="round")
+
+        def survol(dessus):
+            self._poignee_survol = dessus
+            dessiner()
+
+        def appui(e):
+            self._glisse_rail = (e.x_root, self.rail_cadre.winfo_width() if self.rail_cadre.winfo_manager() else 0)
+
+        def glisse(e):
+            debut = getattr(self, "_glisse_rail", None)
+            if not debut:
+                return
+            largeur = debut[1] + e.x_root - debut[0]
+            if largeur < px(120):
+                if self.rail_cadre.winfo_manager():
+                    self.montrer_rail(False, enregistrer=False)
+                return
+            largeur = min(largeur, px(380))
+            self.rail_cadre.configure(width=max(px(170), largeur))
+            if not self.rail_cadre.winfo_manager():
+                self.montrer_rail(True, enregistrer=False)
+
+        def relache(e):
+            debut, self._glisse_rail = getattr(self, "_glisse_rail", None), None
+            if debut and abs(e.x_root - debut[0]) < 3:  # simple clic : masquer / afficher
+                self.montrer_rail(not self.rail_cadre.winfo_manager())
+                return
+            if self.rail_cadre.winfo_manager():
+                self.reglages["rail_largeur"] = round(self.rail_cadre.winfo_width() / max(0.01, px(100) / 100))
+            self.montrer_rail(bool(self.rail_cadre.winfo_manager()))
+
+        c.bind("<Configure>", dessiner)
+        c.bind("<Enter>", lambda e=None: survol(True))
+        c.bind("<Leave>", lambda e=None: survol(False))
+        c.bind("<ButtonPress-1>", appui)
+        c.bind("<B1-Motion>", glisse)
+        c.bind("<ButtonRelease-1>", relache)
+        return c
+
+    def montrer_rail(self, visible, enregistrer=True):
+        """Affiche la colonne des fonctions, ou la remplace par une fine bande d'icônes."""
+        if visible:
+            self.rail_replie.pack_forget()
+            if not self.rail_cadre.winfo_manager():
+                self.rail_cadre.pack(side="left", fill="y", before=self.poignee)
+        else:
+            self.rail_cadre.pack_forget()
+            if not self.rail_replie.winfo_manager():
+                self.rail_replie.pack(side="left", fill="y", before=self.poignee)
+            self.peindre_modes_replies()
+        if enregistrer:
+            self.reglages["rail_cache"] = not visible
+            try:
+                theme.enregistrer(self.reglages)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ------------------------------------------------------------ fenêtre, options, presse-papiers
 
@@ -1011,6 +1213,9 @@ class Application:
         self.onglet_actif = cle
         if self.onglets is not None:
             self.onglets.choisir(cle)
+        if getattr(self, "choix_mode", None) is not None:
+            self.choix_mode.choisir(cle)
+            self.peindre_modes_replies()
         lp, esp = self.lecteur_pdf, self.espace
         if lp is None or esp is None:
             return
@@ -1435,7 +1640,7 @@ class Application:
         Selecteur(s, th, [("clair", "Clair"), ("sombre", "Sombre"), ("auto", "Comme le système")], r["mode"],
                   lambda v: self.changer_reglage("mode", v)).pack(anchor="w")
 
-        s = section("Couleurs", "Couleur principale des boutons et du bandeau.")
+        s = section("Couleurs", "Couleur principale des boutons et des mises en avant.")
         grille = tk.Frame(s, bg=th.carte)
         grille.pack(anchor="w")
         self._pastilles = []

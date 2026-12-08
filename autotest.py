@@ -1115,6 +1115,20 @@ def autotest(args):
                 lp.zoomer(1.2)
                 if not {"Fichier", "Pages", "Document", "Anonymiser"} <= set(app.onglets.groupes):
                     raise AssertionError("colonne des fonctions incomplète")
+                # colonne masquée puis rouverte, élargie ; menus soignés (récents, images) ouverts puis fermés
+                app.montrer_rail(False, enregistrer=False)
+                cachee = not app.rail_cadre.winfo_manager() and bool(app.rail_replie.winfo_manager())
+                app.montrer_rail(True, enregistrer=False)
+                app.rail_cadre.configure(width=320)
+                if not cachee or not app.rail_cadre.winfo_manager():
+                    raise AssertionError("colonne de gauche : masquer / afficher")
+                for m in (lp.menu_recents(app.onglets.elements["Récents"]),
+                          app.onglets.menu_images(app.onglets.elements["Exporter en images"])):
+                    if len(m.lignes) < 1:
+                        raise AssertionError("menu soigné vide")
+                    m.fermer()
+                if app.choix_mode.valeur != "pdf":
+                    raise AssertionError(f"interrupteur de mode : {app.choix_mode.valeur}")
                 lp.ouvrir(dossier / "lecteur_pdf" / "extrait.pdf")      # deuxième PDF : arborescence
                 lp.tout_replier.set(True); lp.basculer_tout()
                 lp.tout_replier.set(False); lp.basculer_tout()
@@ -1139,6 +1153,22 @@ def autotest(args):
                     lp.valider_sur_place()
                     if lp._sur_place is not None or not any(mot + "XQ" in b.texte for b in lp.pdf.blocs(0)):
                         raise AssertionError("modification directe du bloc non appliquée")
+                    lp.annuler()
+                    # cadre rétréci par sa languette : le texte revient à la ligne, les lignes affichées sont gardées
+                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 6)
+                    lp.editer_sur_place(bloc)
+                    sp = lp._sur_place
+                    sp["largeur"] = (bloc.rect.x1 - bloc.rect.x0) * 0.55
+                    lp.placer_sur_place()
+                    lignes = lp._lignes_sur_place()
+                    lp.valider_sur_place()
+                    nouveau = next((b for b in lp.pdf.blocs(0) if b.texte.split()[:3] == bloc.texte.split()[:3]),
+                                   None)
+                    if len(lignes) <= len(bloc.texte.split("\n")) or nouveau is None \
+                            or not " ".join(nouveau.texte.split()).startswith(" ".join(bloc.texte.split())) \
+                            or nouveau.texte.count("\n") < len(lignes) - 1:
+                        raise AssertionError(f"cadre redimensionné : {lignes} -> "
+                                             f"{nouveau.texte if nouveau else None!r}")
                     lp.annuler()
                     lp.choisir_outil("lire")
                     # combiner, renommer, fractionner en nouveaux PDF, liste des commentaires
@@ -1202,12 +1232,48 @@ def autotest(args):
                 esp.after(300, lambda: esp.masquer_partout("Bouchard & Fils", "ORGANISATION"))
                 esp.after(600, lambda: esp.aller_a(s2.table()[0]["etiquette"]))
                 esp.after(900, lambda: (esp.voir_dessous.set(True), esp.redessiner_bandes(), esp.zoomer(1.2)))
+                esp.after(1050, lambda: essai_pastille(esp, s2))
                 esp.after(1200, lambda: esp.ouvrir(1))
                 esp.after(1500, lambda: app.changer_reglage("palette", "ocean"))  # thème changé, documents ouverts
                 app.racine.after(2200, lambda: (setattr(app.session, "modifie", False), app.espace.tout_fermer()))
                 # fenêtre vide : un document déposé s'ouvre dans la relecture (analyse en arrière-plan)
                 app.racine.after(2600, lambda: (app.ajouter([dm / "bail.docx"]), resultat_fenetre.update(depose=True)))
             app.racine.after(4200, ouvrir_lecteur)
+
+            def essai_pastille(esp, s2):  # pastille de la table lâchée sur un mot, puis bande étirée par son bord
+                try:
+                    from types import SimpleNamespace
+                    t = esp.toile
+                    esp.update_idletasks()
+                    haut, bas = t.canvasy(0), t.canvasy(t.winfo_height())
+                    choix = None
+                    for page in esp.pages_visibles():
+                        y0, _, x0, e = esp.positions[page]
+                        for m in s2.analyses[esp.doc].mots.get(page, []):
+                            cy = y0 + (m[1] + m[3]) / 2 * e
+                            if haut + 5 < cy < bas - 5 and not s2._couvert(esp.doc, page, m) and len(m[4]) > 3:
+                                choix = (x0 + (m[0] + m[2]) / 2 * e, cy)
+                                break
+                        if choix:
+                            break
+                    etiquette = s2.table()[0]["etiquette"]
+                    avant = len(s2.bandes)
+                    xr = t.winfo_rootx() + choix[0] - t.canvasx(0)
+                    yr = t.winfo_rooty() + choix[1] - t.canvasy(0)
+                    nouvelles = esp.deposer_pastille(etiquette, xr, yr)
+                    b = nouvelles[0]
+                    y0, _, x0, e = esp.positions[b.page]
+                    ex = x0 + b.x1 * e - t.canvasx(0)
+                    ey = y0 + (b.y0 + b.y1) / 2 * e - t.canvasy(0)
+                    largeur = b.x1 - b.x0
+                    esp.appui(SimpleNamespace(x=ex, y=ey))
+                    esp.glisse(SimpleNamespace(x=ex + 40, y=ey))
+                    esp.relache(SimpleNamespace(x=ex + 40, y=ey))
+                    resultat_fenetre["pastille"] = (len(s2.bandes) == avant + len(nouvelles)
+                                                    and __import__("anonymiser").base_etiquette(b.etiquette) == etiquette
+                                                    and b.x1 - b.x0 > largeur + 10)
+                except Exception:  # noqa: BLE001
+                    resultat_fenetre["pastille"] = traceback.format_exc()
             def fermer_si_pret(essais=0):
                 # attend que le document ait été déposé (Mac de test lent : le modèle français arrive tard)
                 try:
@@ -1256,6 +1322,11 @@ def autotest(args):
             else:
                 note("OK     fenêtre unique : document déposé ouvert dans la relecture, thème changé avec documents "
                      "ouverts, Tout fermer")
+            if resultat_fenetre.get("pastille") is True:
+                note("OK     anonymisation : pastille de la table glissée sur la page, bande étirée par son bord")
+            else:
+                ok = False
+                note(f"ÉCHEC pastille glissée / bande étirée : {resultat_fenetre.get('pastille')}")
             if (dossier / "conversion" / "lisez.md").exists():
                 if resultat_fenetre.get("conversion"):
                     note("OK     lecteur PDF : fichier Markdown glissé dans le lecteur, converti en PDF et ouvert")

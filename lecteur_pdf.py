@@ -5,6 +5,7 @@ scan cherchable (OCR), modifier le texte en gardant la police d'origine (voir ed
 imprimer. Conçu pour servir de lecteur PDF par défaut."""
 import datetime
 import io
+import os
 import sys
 import threading
 import tkinter as tk
@@ -13,6 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import edition_pdf as E
+import icones
 import theme
 from echelle import px
 from theme import Bouton, Carte, Selecteur
@@ -24,10 +26,6 @@ OUTILS = [("lire", "Lire, sélectionner et copier le texte"), ("texte", "Modifie
           ("ecrire", "Ajouter du texte"), ("dessin", "Dessiner à main levée"), ("cadre", "Cadre"),
           ("cercle", "Cercle"), ("fleche", "Flèche"), ("tampon", "Tampon"), ("signer", "Signature ou image"),
           ("fractionner", "Fractionner la page"), ("formulaire", "Formulaire")]
-ICONES = {"lire": "↖", "texte": "✎", "surligner": "🖍", "souligner": "U", "barrer": "S", "note": "💬",
-          "ecrire": "T", "dessin": "✏", "cadre": "▭", "cercle": "◯", "fleche": "➚", "tampon": "▣",
-          "signer": "✍", "fractionner": "✂", "formulaire": "☑"}
-STYLE_ICONE = {"souligner": ("underline",), "barrer": ("overstrike",), "ecrire": ("bold",)}
 AIDE_OUTILS = {
     "lire": "Lecture. Glissez sur le texte pour le sélectionner (Ctrl+C pour copier, clic droit pour surligner…), "
             "glissez un commentaire, un tampon ou une signature pour le déplacer.",
@@ -360,9 +358,9 @@ class LecteurPDF(tk.Frame):
         for cle, libelle in OUTILS:
             if cle in separations:
                 tk.Frame(self.palette, bg=th.bordure, height=1).pack(fill="x", pady=px(3), padx=px(4))
-            b = tk.Label(self.palette, text=ICONES[cle], width=2, font=th.f(12, *STYLE_ICONE.get(cle, ())),
-                         bg=th.carte, fg=th.texte, cursor="hand2", pady=px(1))
-            b.pack(pady=px(1))
+            b = tk.Label(self.palette, image=icones.icone(cle, th.texte, px(18)), bg=th.carte, cursor="hand2",
+                         width=px(30), height=px(28))
+            b.pack(pady=px(1), padx=px(3))
             b.bind("<Button-1>", lambda e=None, c=cle: self.choisir_outil(c))
             b.bind("<Enter>", lambda e=None, c=cle: self._survol_outil(c, True), add="+")
             b.bind("<Leave>", lambda e=None, c=cle: self._survol_outil(c, False), add="+")
@@ -388,7 +386,8 @@ class LecteurPDF(tk.Frame):
         th = self.th
         for cle, b in self.boutons_outils.items():
             actif = cle == self.outil
-            b.configure(bg=th.accent if actif else th.carte, fg=th.sur_accent if actif else th.texte)
+            b.configure(bg=th.accent if actif else th.carte,
+                        image=icones.icone(cle, th.sur_accent if actif else th.texte, px(18)))
         groupe = GROUPE_COULEUR.get(self.outil)
         p = self.pastille
         p.delete("all")
@@ -428,10 +427,30 @@ class LecteurPDF(tk.Frame):
         else:
             m.add_command(label="Aucun fichier récent", state="disabled")
 
+    @staticmethod
+    def dossier_court(dossier, n=2):
+        """« …/Clients/2026 » plutôt que le chemin complet."""
+        parties = Path(dossier).parts
+        return str(Path(*parties[-n:])) if len(parties) <= n + 1 else "…" + os.sep + str(Path(*parties[-n:]))
+
     def menu_recents(self, bouton):
-        m = self._menu()
-        self._remplir_recents(m)
-        self._sous(m, bouton)
+        """Fichiers récents : nom en clair, dossier en gris, dans un menu soigné."""
+        m = theme.MenuJoli(self, self.th, largeur=320)
+        m.titre("Fichiers récents")
+        recents = [Path(c) for c in self.app.reglages.get("pdf_recents", [])]
+        for chemin in recents[:12]:
+            existe = chemin.exists()
+            m.element(chemin.stem, (lambda c=chemin: self.ouvrir(c)) if existe else None,
+                      icone="page" if chemin.suffix.lower() == ".pdf" else "document",
+                      detail=self.dossier_court(chemin.parent) + ("" if existe else "  ·  introuvable"),
+                      actif=existe)
+        if recents:
+            m.separateur()
+            m.element("Vider la liste", self.vider_recents, icone="supprimer", discret=True)
+        else:
+            m.element("Aucun fichier récent", actif=False)
+        m.montrer_a_cote(bouton) if bouton.winfo_rootx() < self.winfo_rootx() else m.montrer_sous(bouton)
+        return m
 
     def vider_recents(self):
         self.app.reglages["pdf_recents"] = []
@@ -3361,7 +3380,8 @@ class LecteurPDF(tk.Frame):
                         selectbackground=theme.melange("#ffffff", self.th.accent, 0.3), selectforeground="#111111")
         champ.insert("1.0", bloc.texte)
         champ.edit_reset()
-        self._sur_place = {"bloc": bloc, "champ": champ, "document": self.pdf, "polices": {}}
+        self._sur_place = {"bloc": bloc, "champ": champ, "document": self.pdf, "polices": {}, "largeur": None,
+                           "poignee": self._poignee_sur_place()}
         for seq in ("<Control-Return>", "<Control-KP_Enter>") + (("<Command-Return>",) if MAC else ()):
             champ.bind(seq, lambda e: (self.valider_sur_place(), "break")[1])
         champ.bind("<Escape>", lambda e: (self.annuler_sur_place(), "break")[1])
@@ -3429,13 +3449,83 @@ class LecteurPDF(tk.Frame):
         police = self._police_sur_place(b, taille)
         interligne = ((b.rect_ligne(n - 1).y0 - premiere.y0) / (n - 1) * e) if n > 1 else police.metrics("linespace")
         ecart = max(0, round(interligne - police.metrics("linespace")))
-        lignes = champ.get("1.0", "end-1c").split("\n")
-        largeur = max((r.x1 - r.x0) * e, max(police.measure(l) for l in lignes) + px(14)) + 8
+        if sp["largeur"]:  # cadre élargi ou rétréci à la main : le texte revient à la ligne dans le cadre
+            largeur = sp["largeur"] * e
+            lignes = self._lignes_sur_place(police, largeur)
+            champ.configure(wrap="word")
+        else:
+            lignes = champ.get("1.0", "end-1c").split("\n")
+            largeur = max((r.x1 - r.x0) * e, max(police.measure(l) for l in lignes) + px(14)) + 8
         hauteur = len(lignes) * (police.metrics("linespace") + ecart) + 6
+        sp["echelle"], sp["police"] = e, police
         champ.configure(font=police, spacing3=ecart)
         self.toile.delete("sur_place")
-        self.toile.create_window(x0 + r.x0 * e - 4, y0 + premiere.y0 * e - 3, window=champ, anchor="nw",
-                                 width=largeur, height=hauteur, tags="sur_place")
+        gauche, haut = x0 + r.x0 * e - 4, y0 + premiere.y0 * e - 3
+        if sp["largeur"]:  # le texte d'origine, plus large que le cadre, ne doit pas dépasser à côté
+            self.toile.create_rectangle(x0 + r.x0 * e - 2, y0 + r.y0 * e - 2, x0 + r.x1 * e + 2, y0 + r.y1 * e + 2,
+                                        fill="#ffffff", outline="", tags="sur_place")
+        self.toile.create_window(gauche, haut, window=champ, anchor="nw", width=largeur, height=hauteur,
+                                 tags="sur_place")
+        poignee = sp.get("poignee")
+        if poignee is not None:  # languette du bord droit : glisser pour remettre le texte au bon format
+            h = max(px(18), hauteur)
+            poignee.configure(height=h)
+            poignee.delete("all")
+            poignee.create_line(px(5), max(px(3), h / 2 - px(10)), px(5), min(h - px(3), h / 2 + px(10)),
+                                fill=self.th.accent, width=px(4), capstyle="round")
+            self.toile.create_window(gauche + largeur + 1, haut, window=poignee, anchor="nw", height=h,
+                                     tags="sur_place")
+
+    def _poignee_sur_place(self):
+        """Petite languette à droite du champ : la tirer change la largeur du cadre (le texte se réorganise)."""
+        c = tk.Canvas(self.toile, width=px(10), height=px(20), bg="#ffffff", highlightthickness=0, bd=0,
+                      cursor="sb_h_double_arrow")
+        Infobulle(c, "Tirez pour élargir ou rétrécir le cadre : le texte revient à la ligne", self.th)
+
+        def appui(e):
+            sp = self._sur_place
+            if sp is not None:
+                sp["glisse"] = (e.x_root, sp["champ"].winfo_width())
+
+        def glisse(e):
+            sp = self._sur_place
+            if sp is None or not sp.get("glisse"):
+                return
+            x, largeur = sp["glisse"]
+            sp["largeur"] = max(px(40), largeur + e.x_root - x) / max(0.01, sp.get("echelle", 1))
+            self.placer_sur_place()
+
+        def relache(e):
+            sp = self._sur_place
+            if sp is not None:
+                sp["glisse"] = None
+                sp["champ"].focus_set()
+
+        c.bind("<ButtonPress-1>", appui)
+        c.bind("<B1-Motion>", glisse)
+        c.bind("<ButtonRelease-1>", relache)
+        return c
+
+    def _lignes_sur_place(self, police=None, largeur=None, sp=None):
+        """Lignes telles qu'affichées dans le cadre redimensionné (retour à la ligne entre les mots)."""
+        sp = sp or self._sur_place
+        champ = sp["champ"]
+        police = police or sp["police"]
+        if largeur is None:
+            largeur = sp["largeur"] * sp.get("echelle", 1)
+        utile = largeur - 2 * (int(champ["highlightthickness"]) + int(champ["padx"]) + int(champ["bd"])) - 2
+        lignes = []
+        for paragraphe in champ.get("1.0", "end-1c").split("\n"):
+            courante = ""
+            for mot in paragraphe.split(" "):
+                essai = mot if not courante else courante + " " + mot
+                if courante and police.measure(essai) > utile:
+                    lignes.append(courante)
+                    courante = mot
+                else:
+                    courante = essai
+            lignes.append(courante)
+        return lignes
 
     def valider_sur_place(self):
         sp, self._sur_place = self._sur_place, None
@@ -3443,10 +3533,13 @@ class LecteurPDF(tk.Frame):
             return
         b = sp["bloc"]
         nouveau = sp["champ"].get("1.0", "end-1c")
-        try:
-            sp["champ"].destroy()
-        except tk.TclError:
-            pass
+        if sp["largeur"]:  # cadre redimensionné : les lignes affichées deviennent les lignes du bloc
+            nouveau = "\n".join(self._lignes_sur_place(sp["police"], sp=sp))
+        for w in (sp["champ"], sp.get("poignee")):
+            try:
+                w.destroy()
+            except (tk.TclError, AttributeError):
+                pass
         self.toile.delete("sur_place")
         try:
             self.toile.focus_set()
@@ -3473,10 +3566,11 @@ class LecteurPDF(tk.Frame):
         sp, self._sur_place = self._sur_place, None
         if sp is None:
             return
-        try:
-            sp["champ"].destroy()
-        except tk.TclError:
-            pass
+        for w in (sp["champ"], sp.get("poignee")):
+            try:
+                w.destroy()
+            except (tk.TclError, AttributeError):
+                pass
         self.toile.delete("sur_place")
         self.statut("Modification abandonnée.")
 
