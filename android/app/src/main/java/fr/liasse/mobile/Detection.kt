@@ -126,8 +126,12 @@ private fun referenceOk(v: String): Boolean = v.trim().count { it.isDigit() } >=
 
 /** Une règle : type, motif (groupe « v » = partie masquée, sinon tout), contrôle éventuel. */
 class Regle(val type: String, motif: String, val controle: ((String, String, Int, Int) -> Boolean)? = null) {
-    val regex = Regex("(?U)$motif")
+    // \w et \b reconnaissent les lettres accentuées : d'office sous Android (ICU, qui refuse « (?U) »),
+    // avec « (?U) » sur un ordinateur (essais)
+    val regex = Regex(if (SOUS_ANDROID) motif else "(?U)$motif")
 }
+
+private val SOUS_ANDROID = System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)
 
 class Detecteur(motsCourants: Collection<String>, villes: Collection<String>) {
     private val courants = motsCourants.map { sansAccents(it.trim().lowercase()) }.filter { it.isNotEmpty() }.toHashSet()
