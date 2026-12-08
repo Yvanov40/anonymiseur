@@ -1244,6 +1244,11 @@ def autotest(args):
                 try:
                     from types import SimpleNamespace
                     t = esp.toile
+                    if s2.analyses[esp.doc].genre != "PDF":  # bandes étirables : documents PDF seulement
+                        esp.ouvrir(next(i for i, a in enumerate(s2.analyses) if a.genre == "PDF"))
+                    t.yview_moveto(0)
+                    t.xview_moveto(0)
+                    esp.dessiner()
                     esp.update_idletasks()
                     haut, bas = t.canvasy(0), t.canvasy(t.winfo_height())
                     choix = None
@@ -1251,7 +1256,9 @@ def autotest(args):
                         y0, _, x0, e = esp.positions[page]
                         for m in s2.analyses[esp.doc].mots.get(page, []):
                             cy = y0 + (m[1] + m[3]) / 2 * e
-                            if haut + 5 < cy < bas - 5 and not s2._couvert(esp.doc, page, m) and len(m[4]) > 3:
+                            cx = x0 + (m[0] + m[2]) / 2 * e
+                            if haut + 5 < cy < bas - 5 and 5 < cx - t.canvasx(0) < t.winfo_width() - 5 \
+                                    and not s2._couvert(esp.doc, page, m) and len(m[4]) > 3:
                                 choix = (x0 + (m[0] + m[2]) / 2 * e, cy)
                                 break
                         if choix:
@@ -1261,6 +1268,9 @@ def autotest(args):
                     xr = t.winfo_rootx() + choix[0] - t.canvasx(0)
                     yr = t.winfo_rooty() + choix[1] - t.canvasy(0)
                     nouvelles = esp.deposer_pastille(etiquette, xr, yr)
+                    if not nouvelles:
+                        raise AssertionError(f"pastille non posée : point {choix}, vue {t.canvasx(0)},{t.canvasy(0)}, "
+                                             f"toile {t.winfo_width()}x{t.winfo_height()}, statut")
                     b = nouvelles[0]
                     y0, _, x0, e = esp.positions[b.page]
                     ex = x0 + b.x1 * e - t.canvasx(0)
