@@ -28,6 +28,36 @@ PALETTES = {
     "corail": ("Corail", "#d9480f", "#2f4858"),
     "prune": ("Prune", "#6b2d5c", "#e0a100"),
 }
+# Thèmes complets : toutes les couleurs de la fenêtre (fonds, cartes, colonne, texte, bordures, zone du document)
+# et des accents assortis. La couleur principale peut ensuite être changée (« Couleur principale »).
+AMBIANCES = {
+    "papier": dict(nom="Papier", sombre=False, fond="#f3f1ec", carte="#ffffff", carte_haute="#faf8f4",
+                   bordure="#e4dfd5", texte="#1d2733", discret="#5f6570", rail="#ebe8e1", document="#e4e1da",
+                   accent="#0e2d39", second="#a77d2f"),
+    "porcelaine": dict(nom="Porcelaine", sombre=False, fond="#eef1f5", carte="#ffffff", carte_haute="#f7f9fc",
+                       bordure="#dde3eb", texte="#141c27", discret="#5f6b7a", rail="#e5e9ef", document="#dfe4eb",
+                       accent="#2456d6", second="#0e9f8f"),
+    "sable": dict(nom="Sable", sombre=False, fond="#efe7d8", carte="#fdf9f1", carte_haute="#f8f1e4",
+                  bordure="#e2d5bf", texte="#3a2d20", discret="#6c5c47", rail="#e7dcc9", document="#e2d6c1",
+                  accent="#8a4a26", second="#4f7a5a"),
+    "sauge": dict(nom="Sauge", sombre=False, fond="#e9eee8", carte="#fcfdfb", carte_haute="#f4f7f2",
+                  bordure="#d4ddd2", texte="#1c2a21", discret="#53635a", rail="#dfe6dd", document="#d9e0d6",
+                  accent="#2f6b45", second="#a0782e"),
+    "graphite": dict(nom="Graphite", sombre=True, fond="#131519", carte="#1c1f25", carte_haute="#24282f",
+                     bordure="#2f343d", texte="#e8eaed", discret="#99a1ac", rail="#17191e", document="#0e1013",
+                     accent="#8ab4f8", second="#e2b45a"),
+    "minuit": dict(nom="Minuit", sombre=True, fond="#0c1424", carte="#131e33", carte_haute="#1a2842",
+                   bordure="#26375a", texte="#e5ebf6", discret="#91a2bf", rail="#0f192c", document="#08101d",
+                   accent="#5fb0ff", second="#f2c36b"),
+    "moka": dict(nom="Moka", sombre=True, fond="#191512", carte="#231e1a", carte_haute="#2c2621",
+                 bordure="#3b332c", texte="#f0e7dd", discret="#ab9c8c", rail="#1d1915", document="#120f0c",
+                 accent="#e3a659", second="#7fb39a"),
+    "contraste": dict(nom="Contraste élevé", sombre=False, fond="#ffffff", carte="#ffffff", carte_haute="#ffffff",
+                      bordure="#000000", texte="#000000", discret="#2b2b2b", rail="#f0f0f0", document="#d0d0d0",
+                      accent="#0030c0", second="#a00000"),
+}
+AMBIANCE_SOMBRE_AUTO = "graphite"  # thème pris quand le système passe en sombre (« suivre le système »)
+
 POLICES = {
     "moderne": ("Segoe UI Variable Text", "Segoe UI", "SF Pro Text", ".AppleSystemUIFont", "Helvetica Neue",
                 "Inter", "Noto Sans", "Ubuntu", "DejaVu Sans", "Arial"),
@@ -38,8 +68,10 @@ TAILLES = {"normale": 1.0, "grande": 1.15, "tres_grande": 1.3}
 ARRONDIS = {"carres": 3, "doux": 12, "ronds": 20}
 
 DEFAUT = {
-    "mode": "clair",          # clair, sombre, auto (suit Windows / macOS)
-    "palette": "nuit",
+    "ambiance": "papier",     # thème complet (voir AMBIANCES)
+    "suivre_systeme": False,  # thème sombre quand Windows / macOS est en mode sombre
+    "mode": "clair",          # (ancien réglage, repris une fois : clair, sombre, auto)
+    "palette": "theme",       # couleur principale : « theme » = celle du thème, sinon une de PALETTES
     "accent_perso": None,     # couleur choisie à la main (remplace l'accent de la palette)
     "dossier_export": None,   # dernier dossier d’export choisi
     "police": "moderne",
@@ -68,6 +100,11 @@ def charger():
     try:
         lus = json.loads((dossier_reglages() / "apparence.json").read_text(encoding="utf-8"))
         reglages.update({k: v for k, v in lus.items() if k in DEFAUT})
+        if "ambiance" not in lus:  # réglages d'avant les thèmes complets
+            reglages["ambiance"] = "graphite" if lus.get("mode") == "sombre" else "papier"
+            reglages["suivre_systeme"] = lus.get("mode") == "auto"
+            if lus.get("palette", "nuit") == "nuit":
+                reglages["palette"] = "theme"
     except Exception:  # noqa: BLE001 — premier lancement ou fichier abîmé : réglages d'origine
         pass
     return reglages
@@ -135,26 +172,36 @@ class Theme:
 
     def __init__(self, reglages, racine=None):
         self.reglages = reglages
-        sombre = reglages["mode"] == "sombre" or (reglages["mode"] == "auto" and systeme_sombre())
-        self.sombre = sombre
-        _, accent, second = PALETTES.get(reglages["palette"], PALETTES["nuit"])
+        cle = reglages.get("ambiance") if reglages.get("ambiance") in AMBIANCES else "papier"
+        if reglages.get("suivre_systeme") and not AMBIANCES[cle]["sombre"] and systeme_sombre():
+            cle = AMBIANCE_SOMBRE_AUTO
+        self.ambiance = cle
+        a = AMBIANCES[cle]
+        sombre = self.sombre = a["sombre"]
+        self.contraste_eleve = cle == "contraste"
+        self.fond, self.carte, self.carte_haute = a["fond"], a["carte"], a["carte_haute"]
+        self.bordure, self.texte, self.discret = a["bordure"], a["texte"], a["discret"]
+        self.rail, self.document = a["rail"], a["document"]
+        accent, second = a["accent"], a["second"]
+        if reglages.get("palette") in PALETTES:
+            _, accent, second = PALETTES[reglages["palette"]]
         if reglages.get("accent_perso"):
             accent = reglages["accent_perso"]
         self.accent_bandeau = accent  # le bandeau garde la couleur d'origine (texte blanc dessus)
         if sombre:
-            self.fond, self.carte, self.carte_haute = "#121418", "#1c2027", "#252a33"
-            self.bordure, self.texte, self.discret = "#2e343d", "#e9ebee", "#9aa3ae"
             # accent très foncé (bleu nuit, ardoise) : en mode sombre, la couleur secondaire passe devant
             if luminance(accent) < 0.06 and luminance(second) > luminance(accent):
                 accent, second = second, accent
-            # accent trop sombre sur fond sombre : éclairci jusqu'à être lisible
-            while contraste(accent, self.carte) < 3.2 and luminance(accent) < 0.9:
-                accent = melange(accent, "#ffffff", 0.12)
-            while contraste(second, self.carte) < 3.2 and luminance(second) < 0.9:
-                second = melange(second, "#ffffff", 0.12)
-        else:
-            self.fond, self.carte, self.carte_haute = "#f3f1ec", "#ffffff", "#faf8f4"
-            self.bordure, self.texte, self.discret = "#e4dfd5", "#1d2733", "#6e7480"
+        # accent peu lisible sur les cartes : éclairci (thème sombre) ou foncé (thème clair)
+        vers = "#ffffff" if sombre else "#000000"
+        for _ in range(12):
+            if contraste(accent, self.carte) >= 3.2:
+                break
+            accent = melange(accent, vers, 0.12)
+        for _ in range(12):
+            if contraste(second, self.carte) >= 3.0:
+                break
+            second = melange(second, vers, 0.12)
         self.accent, self.second = accent, second
         self.accent_survol = melange(accent, "#000000" if not sombre else "#ffffff", 0.14)
         self.second_survol = melange(second, "#000000" if not sombre else "#ffffff", 0.14)
@@ -179,7 +226,12 @@ class Theme:
             melange(self.accent_bandeau, second, 0.35)
         self.sur_bandeau = "#ffffff" if contraste("#ffffff", self.accent_bandeau) >= 3 else "#111111"
         self.rayon = ARRONDIS.get(reglages["arrondis"], 12)
-        self.ombres = bool(reglages["ombres"])
+        self.ombres = bool(reglages["ombres"]) and not self.contraste_eleve
+        # séparateurs fins et champs de saisie
+        self.trait = melange(self.bordure, self.carte, 0.35)
+        self.champ = melange(self.carte_haute, self.texte, 0.035) if not sombre else melange(self.carte, "#000000", 0.25)
+        self.champ_bord = self.bordure if not self.contraste_eleve else "#000000"
+        self.selection = melange(self.accent, self.carte, 0.7)
         self.taille = TAILLES.get(reglages["taille"], 1.0)
         self.police = "TkDefaultFont"
         if racine is not None:
@@ -304,6 +356,134 @@ def image_degrade(l, h, haut, bas):
                 petit.putpixel((x, y), tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3)))
         _cache[cle] = petit.resize((max(1, l), max(1, h)), Image.BILINEAR)
     return _cache[cle]
+
+
+def image_apercu(cle, l, h, choisi, anneau, fond_parent, rayon=10):
+    """Miniature d'un thème : colonne, carte avec lignes de texte, bouton et pastille de la couleur principale."""
+    from PIL import Image, ImageDraw
+    a = AMBIANCES[cle]
+    cle_cache = ("apercu", cle, l, h, choisi, anneau, fond_parent, rayon)
+    if cle_cache in _cache:
+        return _cache[cle_cache]
+    S = SUR
+    L, H = l * S, h * S
+    img = Image.new("RGBA", (L, H), rvb(fond_parent) + (255,))
+    masque = Image.new("L", (L, H), 0)
+    ImageDraw.Draw(masque).rounded_rectangle((0, 0, L - 1, H - 1), radius=rayon * S, fill=255)
+    vue = Image.new("RGBA", (L, H), rvb(a["fond"]) + (255,))
+    d = ImageDraw.Draw(vue)
+    rail = round(L * 0.27)
+    d.rectangle((0, 0, rail, H), fill=rvb(a["rail"]))
+    for i in range(4):  # lignes de la colonne
+        y = round(H * (0.2 + i * 0.15))
+        d.rounded_rectangle((round(L * 0.05), y, round(L * (0.14 if i else 0.2)), y + 2 * S), radius=S,
+                            fill=rvb(a["accent"] if i == 0 else melange(a["discret"], a["rail"], 0.35)))
+    m = round(L * 0.05)
+    x0, y0, x1, y1 = rail + m, m + S, L - m, H - m - S
+    d.rounded_rectangle((x0 + S, y0 + 2 * S, x1 + S, y1 + 2 * S), radius=5 * S,
+                        fill=rvb(melange(a["fond"], "#000000", 0.25 if a["sombre"] else 0.06)))
+    d.rounded_rectangle((x0, y0, x1, y1), radius=5 * S, fill=rvb(a["carte"]), outline=rvb(a["bordure"]), width=S)
+    lx = x0 + round((x1 - x0) * 0.1)
+    for i, (largeur, couleur) in enumerate(((0.55, a["texte"]), (0.75, a["discret"]), (0.62, a["discret"]))):
+        y = y0 + round((y1 - y0) * (0.18 + i * 0.17))
+        d.rounded_rectangle((lx, y, lx + round((x1 - x0) * largeur * 0.8), y + 2 * S + (S if i == 0 else 0)),
+                            radius=S, fill=rvb(couleur if i == 0 else melange(couleur, a["carte"], 0.35)))
+    by = y0 + round((y1 - y0) * 0.68)
+    bh = round((y1 - y0) * 0.18)
+    d.rounded_rectangle((lx, by, lx + round((x1 - x0) * 0.36), by + bh), radius=bh // 2, fill=rvb(a["accent"]))
+    r = bh // 2
+    cx = x1 - round((x1 - x0) * 0.14)
+    d.ellipse((cx - r, by, cx + r, by + bh), fill=rvb(a["second"]))
+    img.paste(vue, (0, 0), masque)
+    if choisi:
+        ImageDraw.Draw(img).rounded_rectangle((S, S, L - 1 - S, H - 1 - S), radius=rayon * S,
+                                              outline=rvb(anneau) + (255,), width=3 * S)
+    else:
+        ImageDraw.Draw(img).rounded_rectangle((0, 0, L - 1, H - 1), radius=rayon * S,
+                                              outline=rvb(melange(a["bordure"], fond_parent, 0.2)) + (255,), width=S)
+    resultat = img.resize((l, h), Image.LANCZOS).convert("RGB")
+    _cache[cle_cache] = resultat
+    return resultat
+
+
+def image_curseur(l, h, couleur, fond):
+    """Curseur de barre de défilement : pilule pleine dans une marge (barre fine et moderne)."""
+    from PIL import Image
+    cle = ("curseur", l, h, couleur, fond)
+    if cle not in _cache:
+        img = Image.new("RGBA", (l, h), rvb(fond) + (255,))
+        m = max(2, min(l, h) // 4)
+        img.alpha_composite(_rect_arrondi((l - 2 * m, h - 2 * m), (min(l, h) - 2 * m) // 2, rvb(couleur) + (255,)),
+                            (m, m))
+        _cache[cle] = img.convert("RGB")
+    return _cache[cle]
+
+
+_compteur_styles = [0]
+_styles_images = []  # images des barres de défilement (gardées en vie tant que le style existe)
+
+
+def appliquer_styles(racine, th):
+    """Couleurs des éléments standards (barres de défilement, champs, cases, menus) assorties au thème."""
+    from tkinter import ttk
+    st = ttk.Style(racine)
+    st.theme_use("clam")
+    st.configure(".", background=th.fond, foreground=th.texte, font=th.f(10))
+    st.configure("TFrame", background=th.fond)
+    # barres de défilement fines, sans flèches, curseur arrondi qui fonce au survol
+    e = px(12)
+    repos = melange(th.texte, th.carte, 0.78)
+    survol = melange(th.texte, th.carte, 0.6)
+    appui = th.accent
+    _styles_images.clear()
+    for sens, (l, h) in (("Vertical", (e, px(40))), ("Horizontal", (px(40), e))):
+        imgs = [photo(image_curseur(l, h, c, th.carte)) for c in (repos, survol, appui)]
+        _styles_images.extend(imgs)
+        # un élément ttk ne se redéfinit pas : un nouveau nom à chaque changement de thème
+        _compteur_styles[0] += 1
+        nom = f"{sens}.fin{_compteur_styles[0]}.curseur"
+        st.element_create(nom, "image", imgs[0], ("pressed", imgs[2]), ("active", imgs[1]),
+                          border=px(6), sticky="nswe")
+        st.layout(f"{sens}.TScrollbar", [(f"{sens}.Scrollbar.trough", {
+            "sticky": "ns" if sens == "Vertical" else "we",
+            "children": [(nom, {"expand": "1", "sticky": "nswe"})]})])
+        st.configure(f"{sens}.TScrollbar", troughcolor=th.carte, background=th.carte, bordercolor=th.carte,
+                     lightcolor=th.carte, darkcolor=th.carte, width=e, arrowsize=e)
+    st.configure("Accent.Horizontal.TProgressbar", background=th.accent, troughcolor=th.accent_doux,
+                 bordercolor=th.fond, lightcolor=th.accent, darkcolor=th.accent, thickness=px(5))
+    # éléments Tk classiques : valeurs par défaut (celles données à la création restent prioritaires)
+    o = racine.option_add
+    for classe in ("Entry", "Text", "Spinbox"):
+        o(f"*{classe}.highlightThickness", 1)
+        o(f"*{classe}.highlightBackground", th.champ_bord)
+        o(f"*{classe}.highlightColor", th.accent)
+        o(f"*{classe}.insertBackground", th.texte)
+        o(f"*{classe}.selectBackground", th.selection)
+        o(f"*{classe}.selectForeground", th.texte)
+        o(f"*{classe}.disabledBackground", th.inactif_fond)
+        o(f"*{classe}.readonlyBackground", th.carte_haute)
+    for classe in ("Checkbutton", "Radiobutton"):
+        o(f"*{classe}.selectColor", th.champ)
+        o(f"*{classe}.activeBackground", th.carte)
+        o(f"*{classe}.activeForeground", th.texte)
+        o(f"*{classe}.highlightThickness", 0)
+    o("*Listbox.background", th.carte_haute)
+    o("*Listbox.foreground", th.texte)
+    o("*Listbox.selectBackground", th.accent)
+    o("*Listbox.selectForeground", th.sur_accent)
+    o("*Listbox.highlightThickness", 0)
+    o("*Menu.background", th.carte_haute)
+    o("*Menu.foreground", th.texte)
+    o("*Menu.activeBackground", th.accent_doux)
+    o("*Menu.activeForeground", th.texte)
+    o("*Menu.selectColor", th.accent)
+    o("*Menu.disabledForeground", th.inactif_texte)
+    o("*Menu.relief", "flat")
+    o("*Menu.activeBorderWidth", 0)
+    o("*Menu.borderWidth", 1)
+    o("*Menu.font", th.f(10))
+    o("*Scale.troughColor", th.neutre)
+    o("*Scale.highlightThickness", 0)
 
 
 def photo(image):

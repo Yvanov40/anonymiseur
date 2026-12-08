@@ -905,6 +905,41 @@ def autotest(args):
         except Exception as e:  # noqa: BLE001
             ok = False
             note(f"ÉCHEC OCR en parallèle : {e}")
+        # --- thèmes complets : lisibles avec chaque couleur principale ; anciens réglages repris
+        try:
+            import json as _json
+            import os as _os
+            import theme as T
+            faibles = []
+            for cle in T.AMBIANCES:
+                for pal in ["theme"] + list(T.PALETTES):
+                    t = T.Theme(dict(T.DEFAUT, ambiance=cle, palette=pal))
+                    mesures = {"texte": T.contraste(t.texte, t.carte), "discret": T.contraste(t.discret, t.carte),
+                               "accent": T.contraste(t.accent, t.carte),
+                               "sur_accent": T.contraste(t.sur_accent, t.accent)}
+                    seuils = {"texte": 7, "discret": 4.5, "accent": 3, "sur_accent": 3.5}
+                    faibles += [f"{cle}/{pal}/{n}={v:.1f}" for n, v in mesures.items() if v < seuils[n]]
+            if faibles:
+                raise AssertionError("contrastes faibles : " + ", ".join(faibles[:6]))
+            ancien = dossier / "reglages_anciens"
+            ancien.mkdir(exist_ok=True)
+            (ancien / "apparence.json").write_text(_json.dumps({"mode": "sombre", "palette": "nuit"}),
+                                                   encoding="utf-8")
+            garde = _os.environ.get("ANONYMISEUR_REGLAGES")
+            _os.environ["ANONYMISEUR_REGLAGES"] = str(ancien)
+            try:
+                repris = T.charger()
+            finally:
+                if garde is None:
+                    _os.environ.pop("ANONYMISEUR_REGLAGES", None)
+                else:
+                    _os.environ["ANONYMISEUR_REGLAGES"] = garde
+            if (repris["ambiance"], repris["palette"]) != ("graphite", "theme"):
+                raise AssertionError(f"anciens réglages repris en {repris['ambiance']}/{repris['palette']}")
+            note(f"OK     {len(T.AMBIANCES)} thèmes complets lisibles avec chaque couleur, anciens réglages repris")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            note(f"ÉCHEC thèmes : {e}")
         # relecture de l'OCR en français : vocabulaire et mots courants embarqués, corrections typiques
         try:
             import ocr_fr
@@ -985,7 +1020,7 @@ def autotest(args):
                 erreurs_tk.append(texte)
             app.racine.report_callback_exception = erreur_tk
             app.racine.after(600, app.ouvrir_personnaliser)
-            app.racine.after(900, lambda: app.changer_reglage("mode", "sombre"))
+            app.racine.after(900, lambda: app.changer_reglage("ambiance", "minuit"))
             app.racine.after(1200, lambda: app.changer_reglage("palette", "indigo"))
             app.racine.after(2300, lambda: app.changer_reglage("taille", "grande"))
 

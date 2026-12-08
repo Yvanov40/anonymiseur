@@ -399,7 +399,7 @@ class LecteurPDF(tk.Frame):
             p.create_oval(px(6), px(6), t - px(6), t - px(6), fill="", outline=th.bordure, dash=(2, 2))
 
     def _fond_toile(self):
-        return "#202124" if self.nuit.get() else theme.melange(self.th.fond, self.th.texte, 0.06)
+        return "#202124" if self.nuit.get() else self.th.document
 
     @staticmethod
     def _pas(e):
@@ -1686,7 +1686,7 @@ class LecteurPDF(tk.Frame):
                 e = largeur / page.rect.width
                 h = page.rect.height * e
                 if y + h >= haut - 200 and y <= bas + 200:  # seules les vignettes visibles sont dessinées
-                    cle = (id(d), page.number)
+                    cle = (id(d), page.number, round(largeur))
                     if cle not in self.vignettes:
                         pix = page.get_pixmap(matrix=pymupdf.Matrix(e, e), alpha=False)
                         self.vignettes[cle] = theme.photo(Image.frombytes("RGB", (pix.width, pix.height),

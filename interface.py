@@ -472,17 +472,7 @@ class Application:
     # ------------------------------------------------------------ apparence
 
     def styles(self):
-        th = self.th
-        st = ttk.Style()
-        st.theme_use("clam")
-        st.configure(".", background=th.fond, foreground=th.texte, font=th.f(10))
-        st.configure("TFrame", background=th.fond)
-        st.configure("Vertical.TScrollbar", background=th.neutre_survol, troughcolor=th.carte,
-                     bordercolor=th.carte, lightcolor=th.neutre_survol, darkcolor=th.neutre_survol,
-                     arrowcolor=th.discret, gripcount=0, arrowsize=px(11))
-        st.map("Vertical.TScrollbar", background=[("active", th.accent_doux_survol)])
-        st.configure("Accent.Horizontal.TProgressbar", background=th.accent, troughcolor=th.accent_doux,
-                     bordercolor=th.fond, lightcolor=th.accent, darkcolor=th.accent, thickness=px(5))
+        theme.appliquer_styles(self.racine, self.th)
 
     def appliquer_apparence(self):
         """Réglages modifiés : toute la fenêtre est redessinée avec le nouveau thème."""
@@ -501,8 +491,10 @@ class Application:
 
     def changer_reglage(self, cle, valeur):
         self.reglages[cle] = valeur
-        if cle == "palette":
+        if cle in ("palette", "ambiance"):
             self.reglages["accent_perso"] = None
+        if cle == "ambiance":  # chaque thème a sa couleur principale assortie
+            self.reglages["palette"] = "theme"
         self.appliquer_apparence()
 
     # ------------------------------------------------------------ construction
@@ -518,7 +510,7 @@ class Application:
         # à droite. « Anonymiser » (à gauche) montre les bandes proposées et ajoute la table de correspondance.
         corps = tk.Frame(self.racine, bg=th.fond)
         corps.pack(fill="both", expand=True)
-        fond_rail = self.fond_rail = theme.melange(th.fond, th.texte, 0.04)
+        fond_rail = self.fond_rail = th.rail
         # Colonne de gauche : titre et réglages, choix du mode, commandes ; masquable et redimensionnable
         self.rail_cadre = tk.Frame(corps, bg=fond_rail, width=px(self.largeur_rail()))
         self.rail_cadre.pack_propagate(False)
@@ -1637,22 +1629,52 @@ class Application:
         tk.Label(p, text="Personnaliser", bg=th.fond, fg=th.texte, font=th.f(16, "bold"), anchor="w").pack(
             fill="x", padx=px(18), pady=(px(14), 0))
         tk.Label(p, text="Les changements s’appliquent tout de suite et sont gardés pour la prochaine fois.",
-                 bg=th.fond, fg=th.discret, font=th.f(9), anchor="w").pack(fill="x", padx=px(18), pady=(0, px(4)))
+                 bg=th.fond, fg=th.discret, font=th.f(9), anchor="w", justify="left", wraplength=px(370)).pack(
+            fill="x", padx=px(18), pady=(0, px(4)))
 
-        s = section("Apparence")
-        Selecteur(s, th, [("clair", "Clair"), ("sombre", "Sombre"), ("auto", "Comme le système")], r["mode"],
-                  lambda v: self.changer_reglage("mode", v)).pack(anchor="w")
+        s = section("Thème", "Toutes les couleurs de la fenêtre : fonds, colonne, cartes, texte et document.")
+        galerie = tk.Frame(s, bg=th.carte)
+        galerie.pack(anchor="w")
+        self._apercus = []
+        choisi_cle = r.get("ambiance", "papier")
+        for i, (cle, a) in enumerate(theme.AMBIANCES.items()):
+            choisi = cle == choisi_cle
+            img = theme.photo(theme.image_apercu(cle, px(158), px(88), choisi, th.accent, th.carte, px(10)))
+            self._apercus.append(img)
+            cellule = tk.Frame(galerie, bg=th.carte, cursor="hand2")
+            cellule.grid(row=i // 2, column=i % 2, padx=(0, px(10)) if i % 2 == 0 else 0, pady=(0, px(8)),
+                         sticky="w")
+            vignette = tk.Label(cellule, image=img, bg=th.carte, bd=0, cursor="hand2")
+            vignette.pack(anchor="w")
+            ligne_nom = tk.Frame(cellule, bg=th.carte)
+            ligne_nom.pack(fill="x", pady=(px(3), 0))
+            nom = tk.Label(ligne_nom, text=a["nom"], bg=th.carte, fg=th.texte if choisi else th.discret,
+                           font=th.f(9, "bold") if choisi else th.f(9), anchor="w")
+            nom.pack(side="left")
+            if a["sombre"]:
+                tk.Label(ligne_nom, text="sombre", bg=th.carte, fg=th.discret, font=th.f(8)).pack(side="right")
+            for w in (cellule, vignette, nom, ligne_nom):
+                w.bind("<Button-1>", lambda e, c=cle: self.changer_reglage("ambiance", c))
+        self.var_systeme = tk.BooleanVar(value=bool(r.get("suivre_systeme")))
+        Interrupteur(s, th, "Passer en sombre avec le système", self.var_systeme,
+                     commande=lambda: self.changer_reglage("suivre_systeme", self.var_systeme.get()),
+                     aide="« " + theme.AMBIANCES[theme.AMBIANCE_SOMBRE_AUTO]["nom"]
+                          + " » quand l’ordinateur est en sombre.").pack(fill="x", pady=(px(2), 0))
 
-        s = section("Couleurs", "Couleur principale des boutons et des mises en avant.")
+        s = section("Couleur principale", "Boutons, sélections et mises en avant.")
         grille = tk.Frame(s, bg=th.carte)
         grille.pack(anchor="w")
         self._pastilles = []
-        for i, (cle, (nom, accent, second)) in enumerate(theme.PALETTES.items()):
-            choisie = r["palette"] == cle and not r.get("accent_perso")
-            img = theme.photo(theme.image_pastille(accent, th.carte, px(36), choisie, th.texte))
+        teinte_theme = theme.AMBIANCES[th.ambiance]["accent"]
+        choix_couleurs = [("theme", ("Du thème", teinte_theme, None))] + list(theme.PALETTES.items())
+        for i, (cle, (nom, accent, second)) in enumerate(choix_couleurs):
+            choisie = r.get("palette", "theme") == cle and not r.get("accent_perso")
+            if cle == "theme" and r.get("palette") not in theme.PALETTES and not r.get("accent_perso"):
+                choisie = True
+            img = theme.photo(theme.image_pastille(accent, th.carte, px(34), choisie, th.texte))
             self._pastilles.append(img)
             cellule = tk.Frame(grille, bg=th.carte)
-            cellule.grid(row=i // 4, column=i % 4, padx=px(4), pady=px(2))
+            cellule.grid(row=i // 5, column=i % 5, padx=px(3), pady=px(2))
             pastille = tk.Label(cellule, image=img, bg=th.carte, cursor="hand2", bd=0)
             pastille.pack()
             libelle = tk.Label(cellule, text=nom, bg=th.carte, fg=th.texte if choisie else th.discret,

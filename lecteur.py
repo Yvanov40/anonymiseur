@@ -116,7 +116,7 @@ class Espace(tk.Frame):
                      commande=self.redessiner_bandes).pack(side="right", padx=(0, px(16)))
         cadre = tk.Frame(centre.interieur, bg=th.carte)
         cadre.pack(fill="both", expand=True)
-        self.toile = tk.Canvas(cadre, bg=theme.melange(th.fond, th.texte, 0.06), highlightthickness=0,
+        self.toile = tk.Canvas(cadre, bg=th.document, highlightthickness=0,
                                cursor="crosshair")
         defil = ttk.Scrollbar(cadre, command=self._defiler)
         self.toile.configure(yscrollcommand=defil.set)
