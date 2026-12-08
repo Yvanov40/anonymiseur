@@ -106,6 +106,7 @@ class LiasseTest {
             capture("1_accueil")
             s.onActivity { it.vm.ouvrir(Uri.fromFile(f)) }
             attendre(s, 20) { it.document != null && it.travail == null }
+            Thread.sleep(2500)  // images des pages
             capture("2_lecture")
             s.onActivity { it.vm.choisirMode(Mode.ANONYMISER) }
             attendre(s, 60) { it.pages.isNotEmpty() && it.travail == null }

@@ -249,11 +249,13 @@ private fun BarreAnonymiser(vm: AppVM, ouvrirTable: () -> Unit) {
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = ouvrirTable, contentPadding = PaddingValues(0.dp)) {
-            Text("$masquees donnée(s) masquée(s) sur ${vm.entrees.size}", style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = ouvrirTable, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
+            Text("$masquees / ${vm.entrees.size} masquée(s) · table", style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
         }
-        Spacer(Modifier.weight(1f))
-        Text("Voir dessous", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        Text("Voir dessous", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1)
         Spacer(Modifier.width(6.dp))
         Switch(checked = vm.voirDessous, onCheckedChange = { vm.voirDessous = it })
     }
