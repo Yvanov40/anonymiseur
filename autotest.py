@@ -1266,9 +1266,17 @@ def autotest(args):
                     ex = x0 + b.x1 * e - t.canvasx(0)
                     ey = y0 + (b.y0 + b.y1) / 2 * e - t.canvasy(0)
                     largeur = b.x1 - b.x0
-                    esp.appui(SimpleNamespace(x=ex, y=ey))
-                    esp.glisse(SimpleNamespace(x=ex + 40, y=ey))
-                    esp.relache(SimpleNamespace(x=ex + 40, y=ey))
+                    bord = esp.bord_sous(t.canvasx(ex), t.canvasy(ey))
+                    if not bord or bord[0] is not b:
+                        raise AssertionError(
+                            f"bord non trouvé : {bord and (bord[0].etiquette, bord[1])} ; bande "
+                            f"{(b.page, round(b.x0, 1), round(b.y0, 1), round(b.x1, 1), round(b.y1, 1))}, "
+                            f"nouvelles={len(nouvelles)}, point ({ex:.1f}, {ey:.1f}), vue ({t.canvasx(0):.1f}, "
+                            f"{t.canvasy(0):.1f}), position page {esp.positions[b.page]}, doc {esp.doc}/{b.doc}")
+                    ev = lambda x: SimpleNamespace(x=x, y=ey, x_root=t.winfo_rootx() + x, y_root=t.winfo_rooty() + ey)
+                    esp.appui(ev(ex))
+                    esp.glisse(ev(ex + 40))
+                    esp.relache(ev(ex + 40))
                     resultat_fenetre["pastille"] = (len(s2.bandes) == avant + len(nouvelles)
                                                     and __import__("anonymiser").base_etiquette(b.etiquette) == etiquette
                                                     and b.x1 - b.x0 > largeur + 10)
