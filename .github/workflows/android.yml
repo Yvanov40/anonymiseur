@@ -75,7 +75,7 @@ jobs:
           disable-animations: true
           working-directory: android
           script: |
-            ./gradlew --no-daemon :app:connectedDebugAndroidTest
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true
             adb pull /sdcard/Android/data/fr.liasse.mobile/files/captures ../sortie/captures || true
 
       - name: Captures dans le journal (aperçu réduit)
