@@ -343,10 +343,29 @@ FAUX_POSITIFS = {
 from comptable import VOCABULAIRE as _VOCABULAIRE_COMPTABLE  # noqa: E402
 FAUX_POSITIFS |= _VOCABULAIRE_COMPTABLE
 
-try:
-    from spacy.lang.fr.stop_words import STOP_WORDS as MOTS_VIDES
-except ImportError:
-    MOTS_VIDES = {"le", "la", "les", "de", "des", "du", "un", "une", "et", "ou", "à", "au", "aux", "en", "tout"}
+def mots_vides():
+    """Mots vides du français (liste de spaCy). Lue au premier besoin, sans charger toute la bibliothèque
+    spaCy (plusieurs secondes) : l'ouverture de la fenêtre n'attend pas le modèle de langue."""
+    global MOTS_VIDES
+    if MOTS_VIDES is None:
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("spacy")  # trouve le dossier sans exécuter spaCy
+            fichier = Path(spec.origin).parent / "lang" / "fr" / "stop_words.py"
+            espace = {}
+            exec(compile(fichier.read_text(encoding="utf-8"), str(fichier), "exec"), espace)
+            MOTS_VIDES = espace["STOP_WORDS"]
+        except Exception:  # noqa: BLE001 — application installée : module compilé, import normal
+            try:
+                from spacy.lang.fr.stop_words import STOP_WORDS
+                MOTS_VIDES = STOP_WORDS
+            except ImportError:
+                MOTS_VIDES = {"le", "la", "les", "de", "des", "du", "un", "une", "et", "ou", "à", "au", "aux",
+                              "en", "tout"}
+    return MOTS_VIDES
+
+
+MOTS_VIDES = None
 
 
 # Grandes villes : laissées quand l'option « masquer les villes et lieux » n'est pas cochée
@@ -376,7 +395,7 @@ def faux_positif(texte):
     """Vrai si le texte n'est fait que de mots courants (donc pas un nom propre)."""
     global _FAUX_SANS
     if _FAUX_SANS is None:
-        _FAUX_SANS = {sans_accents(x) for x in FAUX_POSITIFS} | {sans_accents(x) for x in MOTS_VIDES}
+        _FAUX_SANS = {sans_accents(x) for x in FAUX_POSITIFS} | {sans_accents(x) for x in mots_vides()}
     t = texte.lower().strip(" .,:;'’«»\"()[]-–")
     if len(t) < 2 or t in FAUX_POSITIFS or sans_accents(t) in _FAUX_SANS:
         return True
@@ -399,10 +418,22 @@ def chercher_valeur(texte, valeur):
     return [m.span() for m in re.finditer(rf"(?<!\w){motif}(?!\w)", sans_accents(texte), re.IGNORECASE)]
 
 
+class _TableAccents(dict):
+    """Caractère -> sa lettre sans accent (calculée une fois par caractère rencontré)."""
+
+    def __missing__(self, code):
+        import unicodedata
+        lettre = unicodedata.normalize("NFD", chr(code))[0]
+        self[code] = lettre
+        return lettre
+
+
+_SANS_ACCENTS = _TableAccents()
+
+
 def sans_accents(texte):
     """Retire les accents en gardant exactement la même longueur de texte."""
-    import unicodedata
-    return "".join(unicodedata.normalize("NFD", c)[0] if c else c for c in texte)
+    return texte if texte.isascii() else texte.translate(_SANS_ACCENTS)
 
 
 def commence_maj(mot):
@@ -555,7 +586,24 @@ class Anonymiseur:
         return etiq
 
     def detecter(self, texte):
-        zones = []  # (debut, fin, type)
+        zones = list(self.zones_modele(texte))  # (debut, fin, type)
+
+        def libre(d, f):
+            return all(f <= a or d >= b for a, b, _ in zones)
+
+        self._suite_detection(texte, zones, libre)
+        return sorted(zones)
+
+    def zones_modele(self, texte, doc=None):
+        """Règles (numéros, adresses…) et modèle de langue : ne dépendent que du texte et des options. Gardé en
+        mémoire : une page relue (2e passage, document ajouté, export) ne repasse pas dans le modèle."""
+        cache = self.__dict__.setdefault("_cache_modele", {})
+        cle = (texte, id(self.regles), tuple(sorted(self.types_ia)), id(self.nlp))
+        if cle in cache:
+            return cache[cle]
+        if len(cache) > 4000:
+            cache.clear()
+        zones = []
 
         def libre(d, f):
             return all(f <= a or d >= b for a, b, _ in zones)
@@ -574,7 +622,7 @@ class Anonymiseur:
                     zones.append((d, f, type_))
 
         if self.nlp and texte.strip():
-            doc = self.nlp(texte)
+            doc = doc if doc is not None else self.nlp(texte)
 
             def majuscules(tok):  # mot en capitales, ex. « VALORIS SANTE »
                 return (tok.is_alpha and len(tok.text) >= 2 and tok.text.isupper()
@@ -644,18 +692,40 @@ class Anonymiseur:
                     continue
                 if libre(debut, fin):
                     zones.append((debut, fin, type_))
+        cache[cle] = tuple(zones)
+        return cache[cle]
 
+    def _suite_detection(self, texte, zones, libre):
         # Les noms déjà repérés (ailleurs dans le document ou le lot) sont masqués partout,
         # y compris écrits sans accents ou en capitales (« SANTÉ » / « Santé » / « SANTE »)
         plat = sans_accents(texte)
-        connus = sorted({tuple(k.split("|", 1)[::-1]) for k in list(self.table) + list(getattr(self, "alias", {}))
-                         if k.split("|", 1)[0] in ("PERSONNE", "ORGANISATION", "LIEU", "CP_VILLE")},
-                        key=lambda x: -len(x[0]))
+        alias = getattr(self, "alias", {})
+        etat = (id(self.table), len(self.table), id(alias), len(alias))  # la table ne fait que grandir
+        if getattr(self, "_connus", (None,))[0] != etat:
+            connus = sorted({tuple(k.split("|", 1)[::-1]) for k in list(self.table) + list(alias)
+                             if k.split("|", 1)[0] in ("PERSONNE", "ORGANISATION", "LIEU", "CP_VILLE")},
+                            key=lambda x: (-len(x[0]), x[0], x[1]))  # ordre fixe : même résultat à chaque fois
+            numeros = []
+            for cle in list(self.table):
+                type_, valeur = cle.split("|", 1)
+                chiffres = re.sub(r"\D", "", valeur)
+                if type_ in TYPES_NUMEROS and len(chiffres) >= 9:
+                    numeros.append((type_, chiffres))
+            self._connus = (etat, connus, numeros)
+        _, connus, numeros = self._connus
+        plat_bas = plat.lower()
+        motifs = self.__dict__.setdefault("_motifs_connus", {})
         for valeur, type_ in connus:
-            if len(valeur) < 3 or faux_positif(valeur):
+            if valeur not in motifs:
+                if len(valeur) < 3 or faux_positif(valeur) or not sans_accents(valeur).split():
+                    motifs[valeur] = None
+                else:
+                    mots = sans_accents(valeur).split()
+                    motif = r"\s+".join(re.escape(m) for m in mots)
+                    motifs[valeur] = (mots[0].lower(), re.compile(rf"(?<![\w]){motif}(?![\w])", re.IGNORECASE))
+            if motifs[valeur] is None or motifs[valeur][0] not in plat_bas:  # absent de la page : rien à chercher
                 continue
-            motif = r"\s+".join(re.escape(m) for m in sans_accents(valeur).split())
-            for m in re.finditer(rf"(?<![\w]){motif}(?![\w])", plat, re.IGNORECASE):
+            for m in motifs[valeur][1].finditer(plat):
                 # On ne reprend que les occurrences écrites comme un nom propre (majuscule initiale) ;
                 # un sigle de 3 lettres (« QZR ») seulement s'il est écrit en capitales
                 if len(valeur) == 3 and not texte[m.start():m.end()].isupper():
@@ -664,14 +734,17 @@ class Anonymiseur:
                     zones.append((m.start(), m.end(), type_))
 
         # Numéros déjà repérés (SIRET, IBAN, téléphone…) : retrouvés quelle que soit leur mise en forme
-        for cle in list(self.table):
-            type_, valeur = cle.split("|", 1)
-            chiffres = re.sub(r"\D", "", valeur)
-            if type_ in TYPES_NUMEROS and len(chiffres) >= 9:
+        chiffres_page = re.sub(r"\D", "", texte)
+        motifs_numeros = self.__dict__.setdefault("_motifs_numeros", {})
+        for type_, chiffres in numeros:
+            if chiffres not in chiffres_page:  # tri rapide : ces chiffres ne se suivent nulle part sur la page
+                continue
+            if chiffres not in motifs_numeros:
                 motif = r"[\s|.\-]{0,4}".join(chiffres)
-                for m in re.finditer(rf"(?<!\d){motif}(?!\d)", texte):
-                    if libre(m.start(), m.end()):
-                        zones.append((m.start(), m.end(), type_))
+                motifs_numeros[chiffres] = re.compile(rf"(?<!\d){motif}(?!\d)")
+            for m in motifs_numeros[chiffres].finditer(texte):
+                if libre(m.start(), m.end()):
+                    zones.append((m.start(), m.end(), type_))
 
         # Corrections de la relecture : textes à masquer partout (ajoutés à la main)…
         for valeur, type_ in getattr(self, "forces", ()):
@@ -680,7 +753,7 @@ class Anonymiseur:
                     zones.append((d, f, type_))
         # … et données laissées visibles (jamais masquées dans ce document)
         if getattr(self, "exclus", None):
-            zones = [z for z in zones if valeur_normale(texte[z[0]:z[1]]) not in self.exclus]
+            zones[:] = [z for z in zones if valeur_normale(texte[z[0]:z[1]]) not in self.exclus]
 
         # Alertes « données sensibles » (hors passages déjà masqués, ex. « VALORIS SANTÉ »)
         for m in ALERTES.finditer(texte):
@@ -688,7 +761,6 @@ class Anonymiseur:
                 pages = self.alertes.setdefault(re.sub(r"\s+", " ", m.group().lower()), set())
                 if self.page:
                     pages.add(self.page)
-        return sorted(zones)
 
     def anonymiser(self, texte):
         zones = self.detecter(texte)
@@ -1321,6 +1393,9 @@ def tesseract():
         # Windows : trouve Tesseract dans son dossier d'installation, pas besoin du PATH
         import os
         import shutil
+        # Un seul fil de calcul par Tesseract : les pages sont lues en parallèle (un Tesseract par cœur) ;
+        # sans cette limite, les fils internes de chaque Tesseract se gênent et tout ralentit énormément
+        os.environ["OMP_THREAD_LIMIT"] = "1"
         # Tesseract livré avec l'application (version installée) : prioritaire, aucun droit admin requis
         embarque = dossier_ressources() / "tesseract"
         exe_embarque = embarque / ("tesseract.exe" if sys.platform == "win32" else "tesseract")
@@ -1700,15 +1775,45 @@ def couche_texte_utilisable_sur(page):
         return False
 
 
+def dessiner_bandes(page, bandes, anon):
+    """Bandes de couleur et leur code (P1, S2…) centré, dessinées en une seule fois sur la page."""
+    if not bandes:
+        return
+    import pymupdf
+    forme = page.new_shape()
+    textes = []
+    for zone, etiquette in bandes:
+        couleur = couleur_de(etiquette, anon)
+        forme.draw_rect(zone)
+        forme.finish(color=None, fill=tuple(v / 255 for v in couleur), width=0)
+        code = code_de(etiquette) if couleur != (0, 0, 0) else ""
+        taille = min(zone.height * 0.72, 9, zone.width / max(len(code), 1) / 0.6)
+        if code and taille >= 3.5:
+            largeur = pymupdf.get_text_length(code, fontname="helv", fontsize=taille)
+            textes.append((pymupdf.Point(zone.x0 + (zone.width - largeur) / 2,
+                                         zone.y0 + (zone.height + taille * 0.7) / 2),
+                           code, taille, tuple(v / 255 for v in texte_clair(couleur))))
+    for point, code, taille, encre in textes:
+        forme.insert_text(point, code, fontname="helv", fontsize=taille, color=encre)
+    forme.commit()
+
+
+def _lisible(texte, valeur, bas=None):
+    """Vrai si la valeur se lit dans le texte (sans accents, sans tenir compte des espaces ni de la casse,
+    écrite comme un nom propre). bas : le texte en minuscules, s'il est déjà calculé."""
+    mots = sans_accents(valeur).split()
+    if not mots or mots[0].lower() not in (bas if bas is not None else texte.lower()):  # absent de la page
+        return False
+    motif = r"\s+".join(re.escape(m) for m in mots)
+    return any(not m.group()[:1].isalpha() or m.group()[:1].isupper()  # même règle que le masquage
+               for m in re.finditer(rf"(?<!\w){motif}(?!\w)", texte, re.IGNORECASE))
+
+
 def encore_lisible(page, valeurs):
     """Vrai si l'une des valeurs masquées se lit encore dans le texte de la page."""
     texte = sans_accents(page.get_text())
-    for x in {re.sub(r"\s+", " ", v).strip() for v in valeurs if len(v.strip()) >= 4}:
-        motif = r"\s+".join(re.escape(m) for m in sans_accents(x).split())
-        for m in re.finditer(rf"(?<!\w){motif}(?!\w)", texte, re.IGNORECASE):
-            if not m.group()[:1].isalpha() or m.group()[:1].isupper():  # même règle que le masquage
-                return True
-    return False
+    bas = texte.lower()
+    return any(_lisible(texte, x, bas) for x in {re.sub(r"\s+", " ", v).strip() for v in valeurs if len(v.strip()) >= 4})
 
 
 def plages(numeros):
@@ -1764,6 +1869,54 @@ class AnalysePDF:
             pass
 
 
+class _Taille:
+    """Largeur d'une image déjà lue par OCR (l'image elle-même est libérée)."""
+    def __init__(self, width):
+        self.width = width
+
+
+def processus_ocr():
+    """Nombre de pages lues en même temps par l'OCR (un Tesseract par cœur, sans saturer la machine)."""
+    import os
+    return max(1, min(8, os.cpu_count() or 2))
+
+
+def ocr_pages(src, numeros):
+    """Lit les pages scannées `numeros` par OCR, plusieurs à la fois ; renvoie, dans l'ordre des pages, un
+    itérateur de (largeur de l'image en pixels ou None si illisible, mots). Le rendu des pages reste dans ce
+    fil (PyMuPDF), seul l'OCR (Tesseract et corrections) est parallèle ; peu d'images en mémoire à la fois."""
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    tesseract()  # chargé une fois, avant les fils
+    try:
+        import ocr_fr
+        ocr_fr.vocabulaire()
+        ocr_fr.frequents()
+    except Exception:  # noqa: BLE001
+        pass
+    n = processus_ocr()
+
+    def lire(image):
+        return image.width, mots_ocr(image)
+
+    with ThreadPoolExecutor(n) as pool:
+        attente, suivantes = deque(), iter(numeros)
+
+        def remplir():
+            while len(attente) < n + 1:
+                numero = next(suivantes, None)
+                if numero is None:
+                    return
+                image = rendu_sur(src[numero])
+                attente.append(pool.submit(lire, image) if image is not None else None)
+
+        remplir()
+        while attente:
+            futur = attente.popleft()
+            remplir()
+            yield (None, []) if futur is None else futur.result()
+
+
 def analyser_pdf(chemin, anon, secours=False, progression=None):
     """1er passage : lecture de toutes les pages et repérage des noms, pour qu'un nom vu page 10 soit aussi
     masqué page 2 (et, dans la relecture, dans les autres documents). L'OCR n'est fait qu'une fois."""
@@ -1773,18 +1926,21 @@ def analyser_pdf(chemin, anon, secours=False, progression=None):
     ocr = (bool(a.scans) or anon.lire_images) and tesseract_dispo()
     if a.scans and ocr:
         print(f"  … OCR de {len(a.scans)} page(s) scannée(s), patience (quelques secondes par page)")
+    lus = ocr_pages(src, sorted(a.scans)) if a.scans and ocr else None
     for page in src:
         anon.page = page.number + 1
         if progression:
             progression(page.number, len(src), page.number in a.scans and ocr)
         if page.number in a.scans:
-            image = rendu_sur(page)
+            if lus is not None:  # OCR fait en parallèle, plusieurs pages à la fois
+                largeur, mots = next(lus)
+                image = None if largeur is None else _Taille(largeur)
+            else:
+                image = rendu_sur(page)
             if image is None:
                 mots = []
                 a.non_lues.append(page.number + 1)
-            elif ocr:
-                mots = mots_ocr(image)
-            else:
+            elif lus is None:
                 mots = mots_couche_texte_sur(page, image)  # repli sans Tesseract
                 lisible = (bool(mots) if secours and grande_image_sur(page) is None
                            else couche_texte_utilisable_sur(page))
@@ -1881,17 +2037,15 @@ def ecrire_pdf_caviarde(analyse, bandes, anon, sortie):
             nouvelle.insert_image(nouvelle.rect, stream=tampon.getvalue())
         else:
             # Page numérique : vrai caviardage (texte et pixels d'image supprimés sous les bandes)
+            # Les données sont d'abord retirées (sans dessin), puis toutes les bandes et leurs codes sont dessinés
+            # d'un coup : bien plus rapide qu'un texte posé par chaque annotation de caviardage
+            bandes_page = []
             for x0, y0, x1, y1, etiquette in rects:
                 zone = pymupdf.Rect(x0, y0, x1, y1) + (0.3, 0, -0.3, 0)  # pas de débord sur les mots voisins
-                couleur = couleur_de(etiquette, anon)
-                code = code_de(etiquette) if couleur != (0, 0, 0) else ""
-                taille = min(zone.height * 0.72, 9, zone.width / max(len(code), 1) / 0.6)
-                options = dict(fill=tuple(v / 255 for v in couleur))
-                if code and taille >= 3.5:
-                    options.update(text=code, fontname="helv", fontsize=taille, align=pymupdf.TEXT_ALIGN_CENTER,
-                                   text_color=tuple(v / 255 for v in texte_clair(couleur)), cross_out=False)
-                page.add_redact_annot(zone, **options)
+                page.add_redact_annot(zone, fill=False, cross_out=False)
+                bandes_page.append((zone, etiquette))
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS)
+            dessiner_bandes(page, bandes_page, anon)
             if encore_lisible(page, trouves):
                 # Filet de sécurité : texte dupliqué, caché ou mal placé dans le PDF.
                 # La page devient une image noircie : plus aucun texte ne peut en être extrait.
@@ -1935,13 +2089,11 @@ def ecrire_pdf_caviarde(analyse, bandes, anon, sortie):
     # Contrôle : aucune donnée caviardée ne doit subsister dans le fichier produit
     _, verif = ouvrir_pdf(sortie)
     textes = [sans_accents(p.get_text()) for p in verif]
+    textes_bas = [t.lower() for t in textes]
     verif.close()
     restes = {}
     for x in {re.sub(r"\s+", " ", x).strip() for x in secrets if len(x.strip()) >= 4}:
-        motif = r"\s+".join(re.escape(m) for m in sans_accents(x).split())
-        pages = [i + 1 for i, t in enumerate(textes)
-                 if any(not m.group()[:1].isalpha() or m.group()[:1].isupper()
-                        for m in re.finditer(rf"(?<!\w){motif}(?!\w)", t, re.IGNORECASE))]
+        pages = [i + 1 for i, t in enumerate(textes) if _lisible(t, x, textes_bas[i])]
         if pages:
             restes[x] = pages
     if restes:

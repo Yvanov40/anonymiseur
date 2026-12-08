@@ -461,7 +461,10 @@ class Application:
             self.racine.after(150, lambda: self.ouvrir_fichiers(fichiers, "imprimer" if imprimer else "ouvrir"))
         if not GLISSER_OK:
             self.ecrire("Glisser-déposer indisponible : utilisez Fichier › Ouvrir.", "alerte")
-        threading.Thread(target=self.moteur, daemon=True).start()
+        # Modèle de langue chargé juste après l'ouverture de la fenêtre et des documents : son chargement
+        # (quelques secondes) occupe Python et ralentirait l'affichage des premières pages
+        self.racine.after(1500 if fichiers else 700,
+                          lambda: threading.Thread(target=self.moteur, daemon=True).start())
         self.racine.after(100, self.lire_messages)
         if self.reglages.get("maj_auto") and not os.environ.get("ANONYMISEUR_SANS_MAJ"):
             self.racine.after(3000, lambda: self.verifier_maj(manuel=False))

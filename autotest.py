@@ -884,6 +884,27 @@ def autotest(args):
             note(f"ÉCHEC OCR : texte lu = {lu[:80]!r}")
         else:
             note("OK     OCR du scan")
+        # --- OCR de plusieurs pages en parallèle : chaque page garde son propre texte, dans l'ordre
+        try:
+            mots_pages = ["Avignon", "Bordeaux", "Chambery", "Dunkerque", "Epernay"]
+            source = pymupdf.open()
+            for mot in mots_pages:
+                p = source.new_page(width=420, height=300)
+                p.insert_text((40, 150), f"Ville de {mot}", fontsize=34)
+            scans = pymupdf.open()
+            for p in source:
+                pix = p.get_pixmap(dpi=150, colorspace=pymupdf.csGRAY)
+                q = scans.new_page(width=420, height=300)
+                q.insert_image(q.rect, pixmap=pix)
+            scans.save(dossier / "scan_pages.pdf")
+            analyse = A.analyser_pdf(dossier / "scan_pages.pdf", anon)
+            lus = [" ".join(m[4] for m in analyse.mots[i]) for i in range(len(mots_pages))]
+            if any(mot.lower() not in lu.lower() for mot, lu in zip(mots_pages, lus)):
+                raise AssertionError(f"pages lues : {lus}")
+            note(f"OK     OCR de {len(mots_pages)} pages en parallèle ({A.processus_ocr()} à la fois), dans l’ordre")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            note(f"ÉCHEC OCR en parallèle : {e}")
         # relecture de l'OCR en français : vocabulaire et mots courants embarqués, corrections typiques
         try:
             import ocr_fr

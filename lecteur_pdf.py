@@ -1685,17 +1685,17 @@ class LecteurPDF(tk.Frame):
             for page in d.doc:
                 e = largeur / page.rect.width
                 h = page.rect.height * e
-                if y + h >= haut - 200 and y <= bas + 200:
+                if y + h >= haut - 200 and y <= bas + 200:  # seules les vignettes visibles sont dessinées
                     cle = (id(d), page.number)
                     if cle not in self.vignettes:
                         pix = page.get_pixmap(matrix=pymupdf.Matrix(e, e), alpha=False)
                         self.vignettes[cle] = theme.photo(Image.frombytes("RGB", (pix.width, pix.height),
                                                                           pix.samples))
                     c.create_image(px(22), y, image=self.vignettes[cle], anchor="nw")
-                choisie = actif and page.number == courante
-                c.create_rectangle(px(22) - 2, y - 2, px(22) + largeur + 2, y + h + 2,
-                                   outline=th.accent if choisie else th.bordure, width=3 if choisie else 1)
-                c.create_text(px(12), y + h / 2, text=str(page.number + 1), fill=th.discret, font=th.f(8))
+                    choisie = actif and page.number == courante
+                    c.create_rectangle(px(22) - 2, y - 2, px(22) + largeur + 2, y + h + 2,
+                                       outline=th.accent if choisie else th.bordure, width=3 if choisie else 1)
+                    c.create_text(px(12), y + h / 2, text=str(page.number + 1), fill=th.discret, font=th.f(8))
                 self.zones_arbre.append((y, y + h, "page", d, page.number))
                 y += h + px(10)
             y += px(6)

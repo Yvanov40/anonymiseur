@@ -398,26 +398,77 @@ class DocumentPDF:
                 image = image.filter(ImageFilter.GaussianBlur(0.5 * k))
         return image, cadre.x0, cadre.y0, cadre.width / image.width
 
+    def _preparer_ocr(self, n):
+        """Image à lire pour la page n : (lecture image_ocr ou None, image, image d'origine)."""
+        import anonymiser as A
+        try:
+            lecture = self.image_ocr(n)
+        except Exception:  # noqa: BLE001
+            lecture = None
+        if lecture is not None:
+            return lecture, lecture[0], getattr(self, "_source_ocr", None)
+        return None, A.rendu(self.doc[n]), None
+
+    def prelire_ocr(self, numeros, progression=None):
+        """OCR de plusieurs pages scannées à la fois (un Tesseract par cœur) ; lignes_ocr les reprend ensuite.
+        Les images sont préparées ici (PyMuPDF), seul l'OCR tourne dans les fils."""
+        import anonymiser as A
+        from collections import deque
+        from concurrent.futures import ThreadPoolExecutor
+        numeros = [n for n in numeros if n not in self.ocr]
+        if len(numeros) < 2:
+            return
+        A.tesseract()
+        workers = A.processus_ocr()
+        self._prelus = getattr(self, "_prelus", {})
+        with ThreadPoolExecutor(workers) as pool:
+            attente, suivantes = deque(), iter(numeros)
+
+            def remplir():
+                while len(attente) < workers + 1:
+                    n = next(suivantes, None)
+                    if n is None:
+                        return
+                    lecture, image, source = self._preparer_ocr(n)
+                    attente.append((n, lecture, image, pool.submit(A.mots_ocr, image, source)))
+
+            remplir()
+            fait = 0
+            while attente:
+                n, lecture, image, futur = attente.popleft()
+                remplir()
+                try:
+                    # sans les images (mémoire) : position, échelle, largeur suffisent
+                    self._prelus[n] = (lecture and lecture[1:], image.width, futur.result())
+                except Exception:  # noqa: BLE001 — relue normalement par lignes_ocr
+                    pass
+                fait += 1
+                if progression:
+                    progression(fait, len(numeros))
+
     def lignes_ocr(self, n):
         if n not in self.ocr:
             import anonymiser as A
             page = self.doc[n]
-            try:
-                lecture = self.image_ocr(n)
-            except Exception:  # noqa: BLE001
-                lecture = None
-            if lecture is not None:
-                image, dx, dy, k = lecture
-                mots_lus = A.mots_ocr(image, getattr(self, "_source_ocr", None))
+            prelu = getattr(self, "_prelus", {}).pop(n, None)
+            if prelu is not None:
+                position, largeur, mots_lus = prelu
+                image = None
             else:
-                image, dx, dy = A.rendu(page), 0, 0
-                mots_lus = A.mots_ocr(image)
+                lecture, image, source = self._preparer_ocr(n)
+                mots_lus = A.mots_ocr(image, source)
+                position, largeur = lecture and lecture[1:], image.width
+            if position is not None:
+                dx, dy, k = position
+            else:
+                dx, dy = 0, 0
                 # petits caractères (moins de ~9 pt) : relus à plus haute résolution, l'OCR s'y trompe moins
                 hauteurs = sorted(m[3] - m[1] for m in mots_lus if len(m[4]) > 2)
                 if hauteurs and hauteurs[len(hauteurs) // 2] < 26:
                     image = A.rendu(page, 450)
                     mots_lus = A.mots_ocr(image)
-                k = page.rect.width / image.width
+                    largeur = image.width
+                k = page.rect.width / largeur
             par_ligne = {}
             for x0, y0, x1, y1, mot, ligne in mots_lus:
                 par_ligne.setdefault(ligne, []).append((dx + x0 * k, dy + y0 * k, dx + x1 * k, dy + y1 * k, mot))
@@ -1365,6 +1416,8 @@ class DocumentPDF:
     def rendre_cherchable(self, progression=None):
         """Pages scannées : texte invisible ajouté sous l'image (sélection, copie et recherche possibles)."""
         n_pages = 0
+        scannees = [p.number for p in self.doc if self.est_scannee(p.number)]
+        self.prelire_ocr(scannees, progression and (lambda i, t: progression(min(i, t - 1), len(self.doc))))
         for page in self.doc:
             if not self.est_scannee(page.number):
                 continue
