@@ -444,6 +444,11 @@ private fun Pages(vm: AppVM, ouvrirMiniatures: () -> Unit) {
     LaunchedEffect(doc) {
         snapshotFlow { vm.liste.firstVisibleItemIndex }.collect { vm.noterPage(it) }
     }
+    LaunchedEffect(vm.defilerVers) {
+        val (page, decale) = vm.defilerVers ?: return@LaunchedEffect
+        vm.defilerVers = null
+        vm.liste.animateScrollToItem(page, decale)
+    }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(LocalAmbiance.current.document))) {
         val largeurVue = maxWidth - 16.dp
         val largeurVuePx = with(LocalDensity.current) { largeurVue.toPx() }

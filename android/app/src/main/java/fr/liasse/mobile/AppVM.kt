@@ -77,6 +77,8 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     var rang by mutableIntStateOf(0)
         private set
     var selection by mutableStateOf<Selection?>(null)
+    /** Page (et décalage en pixels) où l'écran doit défiler en douceur (l'animation se fait côté écran). */
+    var defilerVers by mutableStateOf<Pair<Int, Int>?>(null)
     val surlignages = mutableStateListOf<Surlignage>()
 
     // caviardage : zones tracées au doigt, clé reprise, PDF exportés (pour la clé)
@@ -442,7 +444,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             val vue = liste.layoutInfo.viewportSize
             val hauteurPage = vue.width * zoom * hPt / lPt
             val decale = (hauteurPage * m.y0 / hPt - vue.height / 4f).toInt()
-            liste.animateScrollToItem(r.page, decale.coerceAtLeast(0))
+            defilerVers = r.page to decale.coerceAtLeast(0)
         }
     }
 
