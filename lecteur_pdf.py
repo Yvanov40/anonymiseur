@@ -21,6 +21,7 @@ from theme import Bouton, Carte, Selecteur
 
 MAC = sys.platform == "darwin"
 CMD = "⌘" if MAC else "Ctrl+"
+CURSEUR_COIN = "size_nw_se" if sys.platform == "win32" else "bottom_right_corner"
 OUTILS = [("lire", "Lire, sélectionner et copier le texte"), ("texte", "Modifier le texte"),
           ("surligner", "Surligner"), ("souligner", "Souligner"), ("barrer", "Barrer"), ("note", "Note"),
           ("ecrire", "Ajouter du texte"), ("dessin", "Dessiner à main levée"), ("cadre", "Cadre"),
@@ -1461,8 +1462,41 @@ class LecteurPDF(tk.Frame):
             return
         y0, _, x0, e = self.positions[ligne.page]
         r = ligne.rect
-        self.toile.create_rectangle(x0 + r.x0 * e - 3, y0 + r.y0 * e - 3, x0 + r.x1 * e + 3, y0 + r.y1 * e + 3,
-                                    outline=self.th.accent, width=2, dash=(4, 2), tags=tag)
+        self._dessiner_cadre((x0 + r.x0 * e - 3, y0 + r.y0 * e - 3, x0 + r.x1 * e + 3, y0 + r.y1 * e + 3), tag,
+                             poignee=isinstance(ligne, E.Bloc))
+
+    def _dessiner_cadre(self, cadre, tag, poignee=True):
+        """Cadre pointillé d'un bloc ; le petit carré du coin bas-droit montre qu'on peut le tirer."""
+        g, h, d, b = cadre
+        self.toile.create_rectangle(g, h, d, b, outline=self.th.accent, width=2, dash=(4, 2), tags=tag)
+        if poignee:
+            t = px(4)
+            self.toile.create_rectangle(d - t, b - t, d + t, b + t, fill=self.th.accent, outline="#ffffff",
+                                        tags=tag)
+
+    def _cadre_actif(self):
+        """Cadre pointillé qu'on peut tirer : celui du texte en cours de saisie, sinon celui du bloc survolé."""
+        if self._sur_place is not None and self._sur_place.get("cadre"):
+            return self._sur_place["cadre"], None
+        b = self.survol
+        if isinstance(b, E.Bloc) and b.page < len(self.positions):
+            y0, _, x0, e = self.positions[b.page]
+            r = b.rect
+            return (x0 + r.x0 * e - 3, y0 + r.y0 * e - 3, x0 + r.x1 * e + 3, y0 + r.y1 * e + 3), b
+        return None, None
+
+    def bord_du_cadre(self, cx, cy):
+        """« coin » ou « bord » si le point (toile) est sur le bord droit ou le coin bas-droit du cadre pointillé."""
+        cadre, _b = self._cadre_actif()
+        if cadre is None:
+            return None
+        g, h, d, b = cadre
+        marge = px(6)
+        if abs(cx - d) <= marge and abs(cy - b) <= marge:
+            return "coin"
+        if abs(cx - d) <= marge and h - marge <= cy <= b + marge:
+            return "bord"
+        return None
 
     def _defiler(self, *args):
         self.toile.yview(*args)
@@ -2481,6 +2515,8 @@ class LecteurPDF(tk.Frame):
             return
         from PIL import Image
         couleur = theme.rvb(self.th.accent) + (80,)
+        if (self.geste or {}).get("genre") == "marquer" and self.outil == "surligner":  # aperçu du surligneur
+            couleur = tuple(round(v * 255) for v in self.couleurs["surligner"]) + (120,)
         visibles = set(self.pages_visibles())
         for n, i, j in self.selection:
             if n not in visibles or n >= len(self.positions):
@@ -2495,9 +2531,12 @@ class LecteurPDF(tk.Frame):
     def marquer_selection(self, genre):
         if not self.selection:
             return
+        pages = sorted({n for n, _i, _j in self.selection})
         self.pdf.marquer_selection(self.selection, genre, self.couleurs[genre])
         nom = {"surligner": "surligné", "souligner": "souligné", "barrer": "barré"}[genre]
-        self.apres_modification(page=-1, message=f"✓ Texte {nom}")
+        for n in pages[1:]:  # chaque page marquée est redessinée tout de suite (sinon le marquage n'apparaît qu'au
+            self.oublier_rendus(self.pdf, n)  # prochain défilement ou zoom)
+        self.apres_modification(page=pages[0], message=f"✓ Texte {nom}")
 
     # ------------------------------------------------------------ liens
 
@@ -2629,6 +2668,15 @@ class LecteurPDF(tk.Frame):
             return
         if self.geste:
             return
+        bord = self.bord_du_cadre(self.toile.canvasx(e.x), self.toile.canvasy(e.y))
+        curseur = {"coin": CURSEUR_COIN, "bord": "sb_h_double_arrow"}.get(bord, "")
+        if self.toile.cget("cursor") != curseur:
+            try:
+                self.toile.configure(cursor=curseur)
+            except tk.TclError:
+                self.toile.configure(cursor="sb_h_double_arrow" if bord else "")
+        if bord:  # on reste sur le bloc encadré tant que la souris tient son bord
+            return
         cible = self.bloc_sous(self.toile.canvasx(e.x), self.toile.canvasy(e.y), bool(e.state & 0x0001))
         nouvelle = cible if isinstance(cible, E.Bloc) else None
         if nouvelle is not None and isinstance(self.survol, E.Bloc) and self.survol.rect == nouvelle.rect:
@@ -2641,6 +2689,16 @@ class LecteurPDF(tk.Frame):
 
     def clic(self, e):
         self.geste = None
+        if self.outil == "texte" and self.pdf is not None:
+            cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
+            if self.bord_du_cadre(cx, cy):  # bord du cadre pointillé : on l'étire (le texte suit)
+                _cadre, bloc = self._cadre_actif()
+                if bloc is not None:
+                    self.editer_sur_place(bloc)
+                if self._sur_place is not None:
+                    self._refondre_sur_place()
+                    self.geste = {"genre": "largeur", "x": cx, "y": cy}
+                    return
         if self._sur_place is not None:  # clic à côté du texte en cours de modification : il est validé
             self.valider_sur_place()
         self.toile.focus_set()
@@ -2740,6 +2798,13 @@ class LecteurPDF(tk.Frame):
         cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         c = self.toile
         genre = g["genre"]
+        if genre == "largeur":
+            sp = self._sur_place
+            if sp is not None and sp.get("cadre"):
+                gauche = sp["cadre"][0] + 3
+                sp["largeur"] = max(px(30), cx - 3 - gauche) / max(0.01, sp.get("echelle", 1))
+                self.placer_sur_place()
+            return
         if genre in ("selection", "marquer", "deplacer", "bloc") and not g["bouge"]:
             if abs(cx - g["x"]) + abs(cy - g["y"]) < 4:
                 return
@@ -2806,6 +2871,12 @@ class LecteurPDF(tk.Frame):
             return
         cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         genre = g["genre"]
+        if genre == "largeur":
+            if self._sur_place is not None:
+                self._sur_place["champ"].focus_set()
+                self.statut(f"Cadre redimensionné : le texte revient à la ligne — clic à côté ou {CMD}Entrée pour "
+                            "valider, Échap pour annuler.")
+            return
         if genre == "bloc":
             b = g["bloc"]
             if not g["bouge"]:
@@ -3402,14 +3473,14 @@ class LecteurPDF(tk.Frame):
         """Clic sur un bloc (outil « Modifier le texte ») : un champ posé sur le texte, à sa taille ; on écrit
         directement dans la page. Clic à côté ou Ctrl+Entrée : appliqué ; Échap : rien ne change."""
         self.valider_sur_place()
-        champ = tk.Text(self.toile, bg="#ffffff", fg="#111111", relief="flat", bd=0, wrap="none", undo=True,
-                        insertbackground=self.th.accent, insertwidth=2, highlightthickness=2,
-                        highlightbackground=self.th.accent, highlightcolor=self.th.accent, padx=2, pady=0,
-                        selectbackground=theme.melange("#ffffff", self.th.accent, 0.3), selectforeground="#111111")
+        papier, encre = ("#000000", "#eeeeee") if self.nuit.get() else ("#ffffff", "#111111")
+        champ = tk.Text(self.toile, bg=papier, fg=encre, relief="flat", bd=0, wrap="none", undo=True,
+                        insertbackground=self.th.accent, insertwidth=2, highlightthickness=0, padx=2, pady=0,
+                        selectbackground=theme.melange(papier, self.th.accent, 0.3), selectforeground=encre)
         champ.insert("1.0", bloc.texte)
         champ.edit_reset()
         self._sur_place = {"bloc": bloc, "champ": champ, "document": self.pdf, "polices": {}, "largeur": None,
-                           "poignee": self._poignee_sur_place()}
+                           "papier": papier, "cadre": None}
         for seq in ("<Control-Return>", "<Control-KP_Enter>") + (("<Command-Return>",) if MAC else ()):
             champ.bind(seq, lambda e: (self.valider_sur_place(), "break")[1])
         champ.bind("<Escape>", lambda e: (self.annuler_sur_place(), "break")[1])
@@ -3441,8 +3512,8 @@ class LecteurPDF(tk.Frame):
                 champ.mark_set("insert", f"@{int(x - champ.winfo_x())},{int(y - champ.winfo_y())}")
             except tk.TclError:
                 pass
-        self.statut(f"Écrivez directement dans la page — clic à côté ou {CMD}Entrée pour valider, Échap pour "
-                    "annuler. Entrée = nouvelle ligne.")
+        self.statut(f"Écrivez directement dans la page — tirez le bord du cadre pointillé pour l’élargir ou le "
+                    f"rétrécir ; clic à côté ou {CMD}Entrée pour valider, Échap pour annuler.")
 
     def _police_sur_place(self, bloc, taille_px):
         import tkinter.font as tkfont
@@ -3491,48 +3562,34 @@ class LecteurPDF(tk.Frame):
         gauche, haut = x0 + r.x0 * e - 4, y0 + premiere.y0 * e - 3
         if sp["largeur"]:  # le texte d'origine, plus large que le cadre, ne doit pas dépasser à côté
             self.toile.create_rectangle(x0 + r.x0 * e - 2, y0 + r.y0 * e - 2, x0 + r.x1 * e + 2, y0 + r.y1 * e + 2,
-                                        fill="#ffffff", outline="", tags="sur_place")
+                                        fill=sp.get("papier", "#ffffff"), outline="", tags="sur_place")
         self.toile.create_window(gauche, haut, window=champ, anchor="nw", width=largeur, height=hauteur,
                                  tags="sur_place")
-        poignee = sp.get("poignee")
-        if poignee is not None:  # languette du bord droit : glisser pour remettre le texte au bon format
-            h = max(px(18), hauteur)
-            poignee.configure(height=h)
-            poignee.delete("all")
-            poignee.create_line(px(5), max(px(3), h / 2 - px(10)), px(5), min(h - px(3), h / 2 + px(10)),
-                                fill=self.th.accent, width=px(4), capstyle="round")
-            self.toile.create_window(gauche + largeur + 1, haut, window=poignee, anchor="nw", height=h,
-                                     tags="sur_place")
+        # pas de case : le même cadre pointillé qu'au survol, dont on tire le bord droit ou le coin
+        sp["cadre"] = (gauche - 3, haut - 3, gauche + largeur + 3, haut + hauteur + 3)
+        self._dessiner_cadre(sp["cadre"], "sur_place")
 
-    def _poignee_sur_place(self):
-        """Petite languette à droite du champ : la tirer change la largeur du cadre (le texte se réorganise)."""
-        c = tk.Canvas(self.toile, width=px(10), height=px(20), bg="#ffffff", highlightthickness=0, bd=0,
-                      cursor="sb_h_double_arrow")
-        Infobulle(c, "Tirez pour élargir ou rétrécir le cadre : le texte revient à la ligne", self.th)
-
-        def appui(e):
-            sp = self._sur_place
-            if sp is not None:
-                sp["glisse"] = (e.x_root, sp["champ"].winfo_width())
-
-        def glisse(e):
-            sp = self._sur_place
-            if sp is None or not sp.get("glisse"):
-                return
-            x, largeur = sp["glisse"]
-            sp["largeur"] = max(px(40), largeur + e.x_root - x) / max(0.01, sp.get("echelle", 1))
-            self.placer_sur_place()
-
-        def relache(e):
-            sp = self._sur_place
-            if sp is not None:
-                sp["glisse"] = None
-                sp["champ"].focus_set()
-
-        c.bind("<ButtonPress-1>", appui)
-        c.bind("<B1-Motion>", glisse)
-        c.bind("<ButtonRelease-1>", relache)
-        return c
+    def _refondre_sur_place(self):
+        """Avant de tirer le cadre : les fins de ligne qui ne faisaient que suivre la largeur du bloc (ligne
+        presque pleine) deviennent des espaces, pour que le paragraphe se réorganise d'un seul tenant ; les vrais
+        retours (lignes courtes, listes) restent."""
+        sp = self._sur_place
+        b, champ = sp["bloc"], sp["champ"]
+        if sp.get("refondu") or champ.get("1.0", "end-1c") != b.texte or len(b.lignes) < 2:
+            return
+        sp["refondu"] = True
+        lignes = b.texte.split("\n")
+        if len(lignes) != len(b.lignes):
+            return
+        largeur = max(1.0, b.rect.x1 - b.rect.x0)
+        texte = lignes[0]
+        for k in range(1, len(lignes)):
+            pleine = b.rect_ligne(k - 1).x1 >= b.rect.x1 - 0.2 * largeur and lignes[k - 1].strip() \
+                and lignes[k][:1].strip() and not lignes[k - 1].rstrip().endswith((":", ";"))
+            texte += (" " if pleine else "\n") + lignes[k]
+        if texte != b.texte:
+            champ.delete("1.0", "end")
+            champ.insert("1.0", texte)
 
     def _lignes_sur_place(self, police=None, largeur=None, sp=None):
         """Lignes telles qu'affichées dans le cadre redimensionné (retour à la ligne entre les mots)."""
@@ -3541,7 +3598,7 @@ class LecteurPDF(tk.Frame):
         police = police or sp["police"]
         if largeur is None:
             largeur = sp["largeur"] * sp.get("echelle", 1)
-        utile = largeur - 2 * (int(champ["highlightthickness"]) + int(champ["padx"]) + int(champ["bd"])) - 2
+        utile = round(largeur) - 2 * (int(champ["highlightthickness"]) + int(champ["padx"]) + int(champ["bd"]))  # comme Tk
         lignes = []
         for paragraphe in champ.get("1.0", "end-1c").split("\n"):
             courante = ""
@@ -3563,11 +3620,10 @@ class LecteurPDF(tk.Frame):
         nouveau = sp["champ"].get("1.0", "end-1c")
         if sp["largeur"]:  # cadre redimensionné : les lignes affichées deviennent les lignes du bloc
             nouveau = "\n".join(self._lignes_sur_place(sp["police"], sp=sp))
-        for w in (sp["champ"], sp.get("poignee")):
-            try:
-                w.destroy()
-            except (tk.TclError, AttributeError):
-                pass
+        try:
+            sp["champ"].destroy()
+        except tk.TclError:
+            pass
         self.toile.delete("sur_place")
         try:
             self.toile.focus_set()
@@ -3594,11 +3650,10 @@ class LecteurPDF(tk.Frame):
         sp, self._sur_place = self._sur_place, None
         if sp is None:
             return
-        for w in (sp["champ"], sp.get("poignee")):
-            try:
-                w.destroy()
-            except (tk.TclError, AttributeError):
-                pass
+        try:
+            sp["champ"].destroy()
+        except tk.TclError:
+            pass
         self.toile.delete("sur_place")
         self.statut("Modification abandonnée.")
 

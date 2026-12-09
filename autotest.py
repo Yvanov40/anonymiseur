@@ -712,6 +712,14 @@ def autotest(args):
             lc[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 120, 200, 135), "page": 2,
                                "to": pymupdf.Point(72, 80)})
             lc.save(dp / "complet.pdf")
+            # ordre de lecture : une ligne visuelle même si les lignes de base diffèrent un peu ; colonnes séparées
+            brut = [(155, 100.0, 195, 110.0, "CLAIRE", 2, 0, 0), (50, 101.5, 90, 111.5, "Nom", 0, 0, 0),
+                    (100, 99.0, 150, 109.0, "DURAND", 1, 0, 0), (50, 115, 90, 125, "Adresse", 0, 1, 0),
+                    (400, 100.5, 450, 108.5, "Référence", 3, 0, 0)]
+            ordre = E.ordre_de_lecture(brut)
+            if [m[4] for m in ordre] != ["Nom", "DURAND", "CLAIRE", "Référence", "Adresse"] \
+                    or ordre[1][5] != ordre[2][5] or ordre[2][5] == ordre[3][5]:
+                echecs.append(f"ordre de lecture {[(m[4], m[5]) for m in ordre]}")
             el = E.DocumentPDF(dp / "complet.pdf")
             mots = el.mots(0)
             debut = next(i for i, m in enumerate(mots) if m[4] == "Le")
@@ -1225,6 +1233,45 @@ def autotest(args):
                             or nouveau.texte.count("\n") < len(lignes) - 1:
                         raise AssertionError(f"cadre redimensionné : {lignes} -> "
                                              f"{nouveau.texte if nouveau else None!r}")
+                    lp.annuler()
+                    # sans case : le cadre pointillé du survol, tiré par son coin, rétrécit le bloc (le texte suit)
+                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 6)
+                    lp.montrer(bloc.page, bloc.rect.y0)
+                    lp.update_idletasks()
+                    lp.survol = bloc
+
+                    class _Ev:
+                        state = 0
+
+                    def ev(cx, cy):
+                        o = _Ev()
+                        o.x, o.y = cx - lp.toile.canvasx(0), cy - lp.toile.canvasy(0)
+                        return o
+                    cadre, _b = lp._cadre_actif()
+                    lp.clic(ev(cadre[2], cadre[3]))
+                    if not lp.geste or lp.geste["genre"] != "largeur" or lp._sur_place is None \
+                            or int(lp._sur_place["champ"]["highlightthickness"]) != 0:
+                        raise AssertionError(f"coin du cadre : geste {lp.geste}")
+                    cadre = lp._sur_place["cadre"]
+                    vise = cadre[0] + (cadre[2] - cadre[0]) * 0.55
+                    lp.glisser_page(ev(vise, cadre[3]))
+                    lp.relacher_page(ev(vise, cadre[3]))
+                    lignes = lp._lignes_sur_place()
+                    if abs(lp._sur_place["cadre"][2] - vise) > 2 or len(lignes) <= len(bloc.texte.split("\n")):
+                        raise AssertionError(f"cadre tiré : {lp._sur_place['cadre']} vers {vise}, {lignes}")
+                    lp.valider_sur_place()
+                    if not any(b.texte.count("\n") >= len(lignes) - 1 and b.texte.split()[:2] == bloc.texte.split()[:2]
+                               for b in lp.pdf.blocs(0)):
+                        raise AssertionError("cadre tiré : bloc non reformé")
+                    lp.annuler()
+                    # surligner : la page est redessinée tout de suite (pas au geste suivant)
+                    lp.choisir_outil("surligner")
+                    lp.selection = [(0, 0, 2)]
+                    avant = lp.rendu(0, lp.positions[0][3])
+                    lp.marquer_selection("surligner")
+                    if lp.rendu(0, lp.positions[0][3]) is avant \
+                            or not any(g == "Highlight" for _r, g, _c, _x in lp.pdf.annotations(0)):
+                        raise AssertionError("surlignage non redessiné tout de suite")
                     lp.annuler()
                     lp.choisir_outil("lire")
                     # combiner, renommer, fractionner en nouveaux PDF, liste des commentaires

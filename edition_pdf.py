@@ -94,6 +94,35 @@ def police_standard(famille, flags=0, gras=False, italique=False):
 
 # ------------------------------------------------------------------ document
 
+
+def ordre_de_lecture(mots):
+    """Mots PyMuPDF (x0, y0, x1, y1, mot, bloc, ligne, n°) rangés comme à l'œil : par ligne visuelle (mots qui se
+    chevauchent en hauteur, même si leur ligne de base diffère un peu), puis de gauche à droite. Clé de ligne
+    (n° de ligne visuelle, n° de morceau) : un grand blanc (colonnes, formulaires) commence un nouveau morceau,
+    pour que surligner ou copier ne déborde pas d'une colonne à l'autre."""
+    lignes = []  # [haut, bas, mots]
+    for m in sorted(mots, key=lambda m: ((m[1] + m[3]) / 2, m[0])):
+        h = max(0.1, m[3] - m[1])
+        milieu = (m[1] + m[3]) / 2
+        for ligne in reversed(lignes[-6:]):
+            commun = min(ligne[1], m[3]) - max(ligne[0], m[1])
+            if commun >= 0.5 * min(h, ligne[1] - ligne[0]) and ligne[0] <= milieu <= ligne[1]:
+                ligne[2].append(m)
+                break
+        else:
+            lignes.append([m[1], m[3], [m]])
+    lignes.sort(key=lambda l: (l[0] + l[1]) / 2)
+    resultat = []
+    for k, (haut, bas, contenu) in enumerate(lignes):
+        contenu.sort(key=lambda m: m[0])
+        morceau, precedent = 0, None
+        for m in contenu:
+            if precedent is not None and m[0] - precedent[2] > 2.5 * max(m[3] - m[1], precedent[3] - precedent[1]):
+                morceau += 1
+            resultat.append((m[0], m[1], m[2], m[3], m[4], (k, morceau)))
+            precedent = m
+    return resultat
+
 class Ligne:
     """Un morceau de texte modifiable : un « span » d'une page numérique (même police) ou une ligne OCR."""
 
@@ -1136,8 +1165,7 @@ class DocumentPDF:
         """Mots de la page dans l'ordre de lecture : [(x0, y0, x1, y1, mot, (bloc, ligne))]. Page scannée : mots
         lus par OCR (s'ils l'ont été)."""
         if n not in self._mots:
-            mots = [(m[0], m[1], m[2], m[3], m[4], (m[5], m[6]))
-                    for m in self.doc[n].get_text("words", sort=True)]
+            mots = ordre_de_lecture(self.doc[n].get_text("words"))
             if not mots and n in self.ocr:
                 mots = [(m[0], m[1], m[2], m[3], m[4], (k, 0)) for k, l in enumerate(self.ocr[n]) for m in l.mots]
             self._mots[n] = mots
