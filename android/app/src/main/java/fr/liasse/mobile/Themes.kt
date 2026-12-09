@@ -35,7 +35,13 @@ fun ambiance(cle: String): Ambiance = AMBIANCES.firstOrNull { it.cle == cle } ?:
 /** Thème en cours (couleur du fond derrière les pages, etc.). */
 val LocalAmbiance = staticCompositionLocalOf { AMBIANCES[0] }
 
-private fun surCouleur(c: Color): Color = if (c.luminance() > 0.45f) Color(0xFF111111) else Color.White
+/** Texte posé sur une couleur : blanc ou presque noir, celui qui contraste le plus. */
+private fun surCouleur(c: Color): Color {
+    val l = c.luminance()
+    val blanc = 1.05f / (l + 0.05f)
+    val noir = (l + 0.05f) / (Color(0xFF111111).luminance() + 0.05f)
+    return if (noir > blanc) Color(0xFF111111) else Color.White
+}
 
 fun schema(a: Ambiance): ColorScheme {
     val accent = Color(a.accent); val second = Color(a.second)

@@ -287,7 +287,7 @@ private fun BarreSelection(vm: AppVM) {
     val presse = LocalClipboardManager.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp) {
         Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton(onClick = {
@@ -297,13 +297,13 @@ private fun BarreSelection(vm: AppVM) {
             }) { Text("Copier") }
             if (vm.mode == Mode.LECTURE) TextButton(onClick = { vm.surlignerSelection() }) { Text("Surligner") }
             TextButton(onClick = { vm.masquerSelection() }) { Text("Masquer") }
-            TextButton(onClick = {
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = {
                 val t = vm.texteSelection().replace("\n", " ")
                 vm.selection = null
                 vm.ouvrirRecherche()
                 vm.chercher(t)
-            }) { Text("Chercher") }
-            Spacer(Modifier.weight(1f))
+            }) { Icon(Icons.Default.Search, contentDescription = "Chercher ce texte") }
             IconButton(onClick = { vm.selection = null }) { Icon(Icons.Default.Close, contentDescription = "Annuler la sélection") }
         }
     }
