@@ -128,6 +128,11 @@ jobs:
             téléchargez **Liasse-${{ steps.version.outputs.version }}-zip.zip**, faites clic droit > « Extraire tout »,
             puis double-cliquez sur **Installer.bat** dans le dossier extrait.
 
+            **Ordinateur professionnel qui supprime Liasse** : c'est l'antivirus ou la politique informatique de
+            l'entreprise (logiciel non signé, encore peu connu). Regardez « Sécurité Windows > Historique de protection »
+            et demandez au service informatique d'autoriser Liasse. Depuis la v46, Liasse ne télécharge ni n'installe
+            rien tout seul (mise à jour par le navigateur) et n'écrit rien dans le registre au démarrage.
+
   mac:
     # Après Windows : la version Mac est ajoutée à la même page Releases
     needs: windows

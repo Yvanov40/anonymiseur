@@ -13,3 +13,4 @@ correspondances.json
 *.xlsx
 *.pptx
 portable_build/
+version_windows.txt

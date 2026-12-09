@@ -1,19 +1,18 @@
-"""Mises à jour intégrées : vérifier s'il existe une version plus récente sur la page Releases,
-la télécharger (empreinte SHA-256 vérifiée) et lancer son installation par-dessus.
+"""Mises à jour : vérifier s'il existe une version plus récente sur la page Releases et la signaler.
+Le téléchargement passe par le navigateur et l'installation est lancée par l'utilisateur lui-même
+(« mode prudent » : un programme qui télécharge puis exécute un installateur en silence est souvent bloqué,
+voire supprimé, par les antivirus des ordinateurs professionnels).
 
 Seule la question « quelle est la dernière version ? » est posée à GitHub : aucun document, aucun nom,
 aucune donnée de l'ordinateur n'est envoyé. La vérification automatique se désactive dans
 « Personnaliser ».
 """
-import hashlib
 import json
 import os
 import re
 import ssl
-import subprocess
 import sys
 import urllib.request
-from pathlib import Path
 
 DEPOT = "Yvanov40/anonymiseur"
 API = f"https://api.github.com/repos/{DEPOT}/releases/latest"
@@ -83,66 +82,7 @@ def nouvelle_version(timeout=8):
     return None
 
 
-def dossier_telechargements():
-    if sys.platform.startswith("win"):
-        try:
-            import ctypes
-            from ctypes import wintypes
-            import uuid
-
-            class GUID(ctypes.Structure):
-                _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
-                            ("Data4", wintypes.BYTE * 8)]
-            u = uuid.UUID("{374DE290-123F-4565-9164-39C4925E467B}")  # FOLDERID_Downloads
-            g = GUID(u.fields[0], u.fields[1], u.fields[2], (wintypes.BYTE * 8)(*u.bytes[8:]))
-            chemin = ctypes.c_wchar_p()
-            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(chemin)) == 0:
-                resultat = Path(chemin.value)
-                ctypes.windll.ole32.CoTaskMemFree(chemin)
-                return resultat
-        except Exception:  # noqa: BLE001
-            pass
-    for nom in ("Downloads", "Téléchargements"):
-        if (Path.home() / nom).is_dir():
-            return Path.home() / nom
-    return Path.home()
-
-
-def telecharger(fichier, dossier=None, progression=None, timeout=30):
-    """Télécharge le fichier d'installation ; progression(fait, total) est appelée en cours de route.
-    L'empreinte SHA-256 publiée par GitHub est vérifiée. Renvoie le chemin du fichier."""
-    dossier = Path(dossier or dossier_telechargements())
-    dossier.mkdir(parents=True, exist_ok=True)
-    cible = dossier / fichier["name"]
-    partiel = cible.with_name(cible.name + ".partiel")
-    total = int(fichier.get("size") or 0)
-    empreinte = hashlib.sha256()
-    fait = 0
-    with _ouvrir(fichier["browser_download_url"], timeout) as r, open(partiel, "wb") as sortie:
-        total = int(r.headers.get("Content-Length") or total)
-        while True:
-            bloc = r.read(256 * 1024)
-            if not bloc:
-                break
-            sortie.write(bloc)
-            empreinte.update(bloc)
-            fait += len(bloc)
-            if progression:
-                progression(fait, total)
-    attendu = (fichier.get("digest") or "").removeprefix("sha256:")
-    if (total and fait != total) or (attendu and empreinte.hexdigest() != attendu):
-        partiel.unlink(missing_ok=True)
-        raise ValueError("fichier téléchargé incomplet ou abîmé : réessayez")
-    os.replace(partiel, cible)
-    return cible
-
-
-def lancer_installation(chemin):
-    """Windows : l'installateur remplace la version actuelle puis relance l'Anonymiseur (le programme
-    doit se fermer juste après). Mac : l'image disque s'ouvre ; glisser l'application dans Applications."""
-    chemin = Path(chemin)
-    if sys.platform.startswith("win"):
-        subprocess.Popen([str(chemin), "/SILENT", "/SP-", "/NOCANCEL", "/NORESTART"], close_fds=True)
-        return "installation"
-    subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(chemin)])
-    return "ouvert"
+def lien_telechargement(info):
+    """Adresse à ouvrir dans le navigateur : le fichier d'installation de cet ordinateur, sinon la page."""
+    fichier = info.get("fichier") or {}
+    return fichier.get("browser_download_url") or info.get("page") or PAGE

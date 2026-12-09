@@ -32,6 +32,27 @@ if sys.platform == "darwin":
     # Application Mac (.app) ; PyInstaller convertit l'icône .ico en .icns (Pillow)
     args += ["--windowed", "--icon", "icone.ico", "--osx-bundle-identifier", "fr.usage-interne.anonymiseur"]
 if sys.platform == "win32":
+    # Informations de version du .exe (éditeur, description, n° de version) : un programme « sans identité »
+    # est plus souvent pris pour suspect par les antivirus
+    from version import NUMERO
+    n = int(NUMERO.lstrip("v"))
+    champs = {"CompanyName": "Liasse", "FileDescription": "Liasse - lecteur PDF et anonymisation hors ligne",
+              "FileVersion": f"{n}.0.0.0", "InternalName": "Anonymiseur", "LegalCopyright": "Liasse",
+              "OriginalFilename": "Anonymiseur.exe", "ProductName": "Liasse", "ProductVersion": f"{n}.0.0.0",
+              "Comments": "Fonctionne sans Internet ; aucun document n'est envoyé"}
+    chaines = ",\n".join(f"        StringStruct({k!r}, {v!r})" for k, v in champs.items())
+    with open("version_windows.txt", "w", encoding="utf-8") as f:
+        f.write(f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers=({n}, 0, 0, 0), prodvers=({n}, 0, 0, 0), mask=0x3f, flags=0x0, OS=0x40004,
+                    fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040C04B0', [
+{chaines}])]),
+    VarFileInfo([VarStruct('Translation', [0x040C, 1200])])
+  ]
+)
+""")
+    args += ["--version-file", "version_windows.txt", "--noupx"]
     args += ["--windowed", "--icon", "icone.ico",
              "--hidden-import", "win32com.client", "--hidden-import", "pythoncom"]
 PyInstaller.__main__.run(args)

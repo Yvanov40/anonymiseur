@@ -406,7 +406,6 @@ class Application:
         self.texte_etat = "Chargement du modèle…"
         self.en_cours = False
         self.maj_info = None             # nouvelle version trouvée
-        self.maj_progression = None      # texte affiché pendant le téléchargement
         self.maj_masquee = False
         self.panneau = None              # fenêtre « Personnaliser »
         self.session = None              # relecture en cours (documents ouverts)
@@ -454,9 +453,8 @@ class Application:
         if MAC:  # Finder : double-clic sur un PDF, glisser sur l'icône du Dock, « Imprimer »
             self.racine.createcommand("::tk::mac::OpenDocument", lambda *f: self.ouvrir_fichiers(f))
             self.racine.createcommand("::tk::mac::PrintDocument", lambda *f: self.ouvrir_fichiers(f, "imprimer"))
-        if sys.platform == "win32" and getattr(sys, "frozen", False) and not os.environ.get("ANONYMISEUR_REGLAGES"):
-            threading.Thread(target=lambda: systeme_pdf.inscription_windows_ok() or systeme_pdf.inscrire_windows(),
-                             daemon=True).start()
+        # mode prudent : rien n'est écrit dans le registre au démarrage (l'installateur, case « Lecteur PDF »,
+        # ou le bouton « Lecteur par défaut » s'en chargent, à la demande de l'utilisateur)
         if fichiers:
             self.racine.after(150, lambda: self.ouvrir_fichiers(fichiers, "imprimer" if imprimer else "ouvrir"))
         if not GLISSER_OK:
@@ -1171,11 +1169,6 @@ class Application:
         elif genre == "maj_trouvee":
             self.maj_info, self.maj_masquee = valeur, False
             self.afficher_banniere_maj()
-        elif genre == "maj_progression":
-            self.maj_progression = valeur
-            self.afficher_banniere_maj()
-        elif genre == "maj_installer":
-            self.installer_maj(valeur)
         elif genre == "fichiers_systeme":
             self.ouvrir_fichiers(*valeur)
 
@@ -1458,11 +1451,10 @@ class Application:
         fond = th.accent_doux
         tk.Label(carte.interieur, text=f"Nouvelle version : v{info['numero']}", bg=fond, fg=th.accent,
                  font=th.f(13, "bold"), anchor="w").pack(fill="x")
-        if self.maj_progression:
-            texte = self.maj_progression
-        elif info.get("fichier"):
-            texte = (f"Vous avez la {self.numero}. Télécharger la nouvelle version et l’installer par-dessus ? "
-                     "Vos réglages et vos clés de pseudonymes sont conservés.")
+        if info.get("fichier"):
+            texte = (f"Vous avez la {self.numero}. Téléchargez l’installateur avec votre navigateur, puis "
+                     "ouvrez-le (Liasse fermé) : il s’installe par-dessus, vos réglages et vos clés de "
+                     "pseudonymes sont conservés.")
         else:
             texte = (f"Vous avez la {self.numero}. Aucun fichier d’installation pour cet ordinateur : "
                      "ouvrez la page des versions.")
@@ -1472,13 +1464,13 @@ class Application:
         message.bind("<Configure>", lambda e: message.configure(wraplength=max(200, e.width - 4)))
         boutons = tk.Frame(carte.interieur, bg=fond)
         boutons.pack(fill="x")
-        if self.maj_progression is None:
-            if info.get("fichier"):
-                Bouton(boutons, th, "Télécharger et installer", self.telecharger_maj, "plein",
-                       icone="⬇").pack(side="right")
-            else:
-                Bouton(boutons, th, "Ouvrir la page", lambda: self.ouvrir_lien(info["page"]), "plein").pack(side="right")
-            Bouton(boutons, th, "Plus tard", self.masquer_maj, "fantome").pack(side="right", padx=(0, px(6)))
+        import maj
+        if info.get("fichier"):
+            Bouton(boutons, th, "Télécharger", lambda: self.ouvrir_lien(maj.lien_telechargement(info)), "plein",
+                   icone="⬇").pack(side="right")
+        else:
+            Bouton(boutons, th, "Ouvrir la page", lambda: self.ouvrir_lien(info["page"]), "plein").pack(side="right")
+        Bouton(boutons, th, "Plus tard", self.masquer_maj, "fantome").pack(side="right", padx=(0, px(6)))
 
     def masquer_maj(self):
         self.maj_masquee = True
@@ -1487,50 +1479,6 @@ class Application:
     def ouvrir_lien(self, url):
         import webbrowser
         webbrowser.open(url)
-
-    def telecharger_maj(self):
-        info = self.maj_info
-
-        def travail():
-            import maj
-
-            def progression(fait, total):
-                pourcent = f" — {fait * 100 // total} %" if total else ""
-                self.file.put(("maj_progression", f"Téléchargement de {info['fichier']['name']} : "
-                                                  f"{fait / 1e6:.0f} Mo{pourcent}"))
-            try:
-                chemin = maj.telecharger(info["fichier"], progression=progression)
-            except Exception as e:  # noqa: BLE001
-                self.file.put(("maj_progression", None))
-                self.file.put(("journal", f"✗ Téléchargement impossible ({e}). Vous pouvez aussi l’installer "
-                                          f"depuis {info['page']}"))
-                return
-            self.file.put(("maj_installer", chemin))
-        self.maj_progression = "Téléchargement…"
-        self.afficher_banniere_maj()
-        threading.Thread(target=travail, daemon=True).start()
-
-    def installer_maj(self, chemin):
-        import maj
-        if self.en_cours:
-            self.maj_progression = "Téléchargée. L’installation démarrera quand le traitement en cours sera fini."
-            self.afficher_banniere_maj()
-            self.racine.after(2000, lambda: self.installer_maj(chemin))
-            return
-        try:
-            resultat = maj.lancer_installation(chemin)
-        except Exception as e:  # noqa: BLE001
-            self.ecrire(f"✗ Installation impossible ({e}). Le fichier est ici : {chemin}")
-            return
-        if resultat == "installation":
-            self.maj_progression = "Installation en cours : Liasse va se fermer puis se rouvrir tout seul."
-            self.afficher_banniere_maj()
-            self.racine.after(1500, self.quitter)
-        else:
-            self.maj_progression = (f"Image disque ouverte ({Path(chemin).name}) : glissez Liasse dans "
-                                    "Applications (l’ancienne application « Anonymiseur » peut ensuite aller à la "
-                                    "corbeille), puis ouvrez Liasse.")
-            self.afficher_banniere_maj()
 
     # ------------------------------------------------------------ personnaliser
 
