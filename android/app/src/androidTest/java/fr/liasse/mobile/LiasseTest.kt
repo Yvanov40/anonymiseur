@@ -56,17 +56,40 @@ class LiasseTest {
         assertTrue(masques2.toString(), "Vernet" in masques2 && "Fontanel" in masques2 && "DORE" in masques2)
 
         val sortie = File(ctx.cacheDir, "contrat_caviarde.pdf")
-        sortie.outputStream().use { exporterPdf(doc, pages, bandes, defs.associate { it.cle to it.code }, it) {} }
+        val positions = sortie.outputStream().use {
+            exporterPdf(doc, pages, bandes, defs.associate { d -> d.cle to d.code }, it,
+                zones = mapOf(1 to listOf(android.graphics.RectF(60f, 700f, 300f, 760f))))
+        }
+        // positions des bandes pour la clé (remise en clair sur ordinateur)
+        assertTrue(positions.toString(), positions.any { it.page == 0 && it.valeur.contains("VERNET") })
         PDDocument.load(sortie).use { p ->
             assertEquals(2, p.numberOfPages)
-            assertEquals("", PDFTextStripper().getText(p).trim())  // que des images : aucun texte d'origine
+            assertTrue(p.documentInformation.title.isNullOrEmpty())
+            val texte = PDFTextStripper().getText(p)
+            // texte non masqué : cherchable et copiable ; texte masqué : absent
+            assertTrue(texte, texte.contains("présent bail"))
+            assertFalse(texte, texte.contains("VERNET", ignoreCase = true))
+            assertFalse(texte, texte.contains("Fontanel", ignoreCase = true))
+            assertFalse(texte, texte.contains("Glycines", ignoreCase = true))
+            assertFalse(texte, texte.contains("FR76"))
         }
-        // relu par l'OCR : les noms ont disparu, les codes sont là
-        val relu = DocumentPdf(sortie, "relu").lireMots {}.joinToString("\n") { it.texte }
-        assertFalse(relu, relu.contains("VERNET", ignoreCase = true))
-        assertFalse(relu, relu.contains("Glycines", ignoreCase = true))
-        assertTrue(relu, relu.contains("P1"))
-        assertTrue(relu, relu.contains("présent bail"))
+        // relu par l'OCR (image seule) : les codes sont dessinés sur les bandes
+        val image = DocumentPdf(sortie, "relu").image(0, 1700)
+        val ocr = com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+        val lu = com.google.android.gms.tasks.Tasks.await(ocr.process(com.google.mlkit.vision.common.InputImage.fromBitmap(image, 0))).text
+        assertFalse(lu, lu.contains("VERNET", ignoreCase = true))
+        assertTrue(lu, lu.contains("P1"))
+
+        // surlignage enregistré dans une copie : vraie annotation
+        val surligne = File(ctx.cacheDir, "contrat_surligne.pdf")
+        val k = pages[0].mots.indexOfFirst { it.texte.startsWith("bailleur") }
+        surligne.outputStream().use { enregistrerSurlignages(doc.fichier, listOf(Surlignage(0, rectanglesMots(pages[0], listOf(k)))), it) }
+        PDDocument.load(surligne).use { p ->
+            val a = p.getPage(0).annotations
+            assertEquals(1, a.size)
+            assertEquals("Highlight", a[0].subtype)
+            assertTrue(a[0].normalAppearanceStream != null)
+        }
         doc.fermer()
     }
 
@@ -103,24 +126,57 @@ class LiasseTest {
     fun ecrans() {
         val f = copie("contrat.pdf")
         ActivityScenario.launch(MainActivity::class.java).use { s ->
+            s.onActivity { a ->
+                a.vm.choisirAmbiance("papier")
+                a.vm.reglages.noterRecent(Recent("content://exemple/bail.pdf", "Bail Vernet - Fontanel", System.currentTimeMillis() - 3_600_000, 2))
+                a.vm.rafraichirRecents()
+            }
             capture("1_accueil")
             s.onActivity { it.vm.ouvrir(Uri.fromFile(f)) }
-            attendre(s, 20) { it.document != null && it.travail == null }
+            attendre(s, 30) { it.document != null && it.travail == null && it.lecture == null }
             Thread.sleep(2500)  // images des pages
             capture("2_lecture")
+            // recherche
+            s.onActivity { it.vm.ouvrirRecherche(); it.vm.chercher("loyer") }
+            attendre(s, 10) { it.resultats.isNotEmpty() }
+            capture("3_recherche")
+            // sélection d'une ligne puis surlignage
+            s.onActivity { a ->
+                val vm = a.vm
+                vm.fermerRecherche()
+                val p = vm.pages[0]
+                val d = p.mots.indexOfFirst { it.texte.startsWith("bailleur") }
+                val m0 = p.mots[d]
+                val m1 = p.mots[minOf(d + 4, p.mots.size - 1)]
+                vm.debutGeste(0, (m0.x0 + m0.x1) / 2, (m0.y0 + m0.y1) / 2)
+                vm.continuerGeste(0, (m1.x0 + m1.x1) / 2, (m1.y0 + m1.y1) / 2)
+            }
+            capture("4_selection")
+            s.onActivity { it.vm.surlignerSelection() }
+            attendre(s, 5) { it.surlignages.isNotEmpty() }
+            s.onActivity { a -> assertTrue(a.vm.texteSelection().isEmpty()) }
             s.onActivity { it.vm.choisirMode(Mode.ANONYMISER) }
-            attendre(s, 60) { it.pages.isNotEmpty() && it.travail == null }
-            capture("3_anonymiser")
-            // mot touché : « bailleur » (ligne 6) devient masqué partout
+            attendre(s, 60) { it.pages.isNotEmpty() && it.travail == null && it.entrees.isNotEmpty() }
+            // mot touché : « bailleur » devient masqué partout ; une zone tracée au doigt
             s.onActivity { a ->
                 val vm = a.vm
                 val p = vm.pages[0]
                 val m = p.mots.first { it.texte.startsWith("bailleur") }
                 vm.toucher(0, (m.x0 + m.x1) / 2, (m.y0 + m.y1) / 2)
+                vm.outilZone = true
+                vm.debutGeste(0, 70f, 640f)
+                vm.continuerGeste(0, 260f, 690f)
+                vm.finirGeste()
+                vm.outilZone = false
             }
-            attendre(s, 10) { vm -> vm.entrees.any { it.def.type == "AUTRE" } }
+            attendre(s, 10) { vm -> vm.entrees.any { it.def.type == "AUTRE" } && vm.zones.isNotEmpty() }
+            capture("5_anonymiser")
             s.onActivity { it.vm.voirDessous = true }
-            capture("4_voir_dessous")
+            capture("6_voir_dessous")
+            s.onActivity { it.vm.voirDessous = false; it.vm.choisirAmbiance("minuit") }
+            Thread.sleep(600)
+            capture("7_theme_minuit")
+            s.onActivity { it.vm.choisirAmbiance("papier") }
         }
     }
 }

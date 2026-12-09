@@ -10,7 +10,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.FileProvider
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+
+/** Ce que l'écran peut demander au système (choisir ou créer un fichier, partager). */
+class Actions(
+    val ouvrir: () -> Unit,
+    val exporter: () -> Unit,
+    val partager: () -> Unit,
+    val enregistrerCopie: () -> Unit,
+    val exporterTable: () -> Unit,
+    val exporterCle: () -> Unit,
+    val reprendreCle: () -> Unit,
+)
 
 class MainActivity : ComponentActivity() {
     val vm: AppVM by viewModels()
@@ -27,15 +40,41 @@ class MainActivity : ComponentActivity() {
             val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
                 uri?.let { vm.exporter(it) }
             }
-            val exporterTable = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            val copie = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+                uri?.let { vm.enregistrerCopie(it) }
+            }
+            val table = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
                 uri?.let { vm.exporterTable(it) }
             }
-            ThemeLiasse {
+            val cle = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                uri?.let { vm.exporterCle(it) }
+            }
+            val reprendre = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                uri?.let { vm.reprendreCle(it) }
+            }
+            LaunchedEffect(vm.aPartager) {
+                val f = vm.aPartager ?: return@LaunchedEffect
+                vm.aPartager = null
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fichiers", f)
+                val envoi = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(envoi, "Partager le PDF anonymisé"))
+            }
+            ThemeLiasse(vm.ambiance, vm.suivreSysteme) {
                 Appli(
                     vm,
-                    ouvrir = { ouvrir.launch(arrayOf("application/pdf")) },
-                    exporter = { exporter.launch("${vm.document?.nom ?: "document"}_caviarde.pdf") },
-                    exporterTable = { exporterTable.launch("${vm.document?.nom ?: "document"}_table.csv") },
+                    Actions(
+                        ouvrir = { ouvrir.launch(arrayOf("application/pdf")) },
+                        exporter = { exporter.launch(vm.nomExport) },
+                        partager = { vm.partager() },
+                        enregistrerCopie = { copie.launch("${vm.document?.nom ?: "document"}_surligne.pdf") },
+                        exporterTable = { table.launch("${vm.document?.nom ?: "document"}_table.csv") },
+                        exporterCle = { cle.launch(Cle.NOM) },
+                        reprendreCle = { reprendre.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                    ),
                 )
             }
         }

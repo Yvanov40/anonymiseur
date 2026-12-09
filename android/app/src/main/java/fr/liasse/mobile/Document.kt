@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.google.android.gms.tasks.Tasks
@@ -14,6 +13,16 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationTextMarkup
+import com.tom_roush.pdfbox.util.Matrix
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
@@ -140,9 +149,24 @@ fun rectangles(page: TextePage, bande: Bande): List<RectF> {
     return rects
 }
 
+/** Surlignage posé dans le lecteur : rectangles (points) d'une suite de mots d'une page. */
+data class Surlignage(val page: Int, val rects: List<RectF>)
+
+/** Rectangles d'une suite de mots (indices dans la page), un par ligne. */
+fun rectanglesMots(page: TextePage, indices: Collection<Int>): List<RectF> =
+    rectangles(page, Bande("", page.numero, indices.toList())).onEach { it.inset(1.2f, 0.8f) }
+
+private fun RectF.coupe(m: Mot): Boolean = m.x0 < right && m.x1 > left && m.y0 < bottom && m.y1 > top
+
+/** Texte que la police Helvetica du PDF sait écrire (les autres signes deviennent « ? »). */
+private fun ecrivable(font: PDType1Font, texte: String, cache: MutableMap<Char, Char>): String = texte.map { c ->
+    cache.getOrPut(c) { if (runCatching { font.encode(c.toString()) }.isSuccess) c else '?' }
+}.joinToString("")
+
 /**
- * PDF anonymisé : chaque page est redessinée en image avec les bandes noires et leur code (« P1 »).
- * Rien du texte d'origine ne subsiste sous les bandes.
+ * PDF anonymisé : chaque page est redessinée en image (bandes noires et codes « P1 » comprises : rien du texte masqué
+ * ne subsiste dessous), avec par-dessus le texte NON masqué en invisible, à sa place : le PDF reste cherchable et
+ * copiable, sauf ce qui est masqué. Renvoie la position et la vraie valeur de chaque bande (pour la clé).
  */
 fun exporterPdf(
     doc: DocumentPdf,
@@ -150,24 +174,27 @@ fun exporterPdf(
     bandes: Map<Int, List<Bande>>,
     codes: Map<String, String>,
     sortie: OutputStream,
-    progression: (String) -> Unit,
-) {
-    val pdf = PdfDocument()
+    zones: Map<Int, List<RectF>> = emptyMap(),
+    progression: (String) -> Unit = {},
+): List<Position> {
     val noir = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
     val ecriture = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = Typeface.DEFAULT_BOLD }
-    val lisse = Paint(Paint.FILTER_BITMAP_FLAG)
-    try {
+    val positions = mutableListOf<Position>()
+    val police = PDType1Font.HELVETICA
+    val signes = mutableMapOf<Char, Char>()
+    PDDocument().use { pdf ->
         for (i in 0 until doc.nbPages) {
             progression("Export, page ${i + 1} sur ${doc.nbPages}…")
             val (l, h) = doc.tailles[i]
-            val echelle = 170f / 72f
-            val bmp = doc.image(i, (l * echelle).toInt())
+            val bmp = doc.image(i, (l * 200f / 72f).toInt())
             val c = Canvas(bmp)
             val e = bmp.width / l
             val page = pages.getOrNull(i)
+            val caches = mutableSetOf<Int>()
             if (page != null) {
                 for (b in bandes[i].orEmpty()) {
                     val code = codes[b.cle] ?: continue
+                    caches += b.mots
                     for (r in rectangles(page, b)) {
                         val rp = RectF(r.left * e, r.top * e, r.right * e, r.bottom * e)
                         c.drawRect(rp, noir)
@@ -176,16 +203,70 @@ fun exporterPdf(
                         if (largeurCode < rp.width() - 2) {
                             c.drawText(code, rp.centerX() - largeurCode / 2, rp.centerY() + ecriture.textSize * 0.36f, ecriture)
                         }
+                        val dedans = b.mots.map { page.mots[it] }.filter { m -> r.coupe(m) }
+                        positions += Position(i, r.left, r.top, r.right, r.bottom, dedans.joinToString(" ") { it.texte })
                     }
                 }
             }
-            val p = pdf.startPage(PdfDocument.PageInfo.Builder(l.toInt(), h.toInt(), i + 1).create())
-            p.canvas.drawBitmap(bmp, null, RectF(0f, 0f, l, h), lisse)
-            pdf.finishPage(p)
+            for (z in zones[i].orEmpty()) {
+                c.drawRect(RectF(z.left * e, z.top * e, z.right * e, z.bottom * e), noir)
+                page?.mots?.forEachIndexed { k, m -> if (z.coupe(m)) caches += k }
+            }
+            val pdPage = PDPage(PDRectangle(l, h))
+            pdf.addPage(pdPage)
+            val image = JPEGFactory.createFromImage(pdf, bmp, 0.9f)
             bmp.recycle()
+            PDPageContentStream(pdf, pdPage).use { cs ->
+                cs.drawImage(image, 0f, 0f, l, h)
+                val visibles = page?.mots?.withIndex()?.filter { it.index !in caches }.orEmpty()
+                if (visibles.isNotEmpty()) {
+                    cs.beginText()
+                    cs.setRenderingMode(RenderingMode.NEITHER)  // invisible : sert à chercher et copier
+                    for ((_, m) in visibles) {
+                        val t = ecrivable(police, m.texte, signes)
+                        val taille = ((m.y1 - m.y0) * 0.8f).coerceIn(2f, 200f)
+                        val largeur = police.getStringWidth(t) / 1000f * taille
+                        if (largeur <= 0f) continue
+                        cs.setFont(police, taille)
+                        cs.setHorizontalScaling((m.x1 - m.x0) / largeur * 100f)
+                        cs.setTextMatrix(Matrix.getTranslateInstance(m.x0, h - m.y1 + (m.y1 - m.y0) * 0.2f))
+                        cs.showText(t)
+                    }
+                    cs.endText()
+                }
+            }
         }
-        pdf.writeTo(sortie)
-    } finally {
-        pdf.close()
+        pdf.documentInformation.producer = "Liasse"
+        pdf.save(sortie)
+    }
+    return positions
+}
+
+/** Copie du PDF avec les surlignages posés dans le lecteur (vraies annotations, visibles dans tout lecteur PDF). */
+fun enregistrerSurlignages(source: File, surlignages: List<Surlignage>, sortie: OutputStream) {
+    PDDocument.load(source).use { pdf ->
+        for (s in surlignages) {
+            if (s.page >= pdf.numberOfPages || s.rects.isEmpty()) continue
+            val page = pdf.getPage(s.page)
+            val boite = page.cropBox
+            fun x(v: Float) = boite.lowerLeftX + v
+            fun y(v: Float) = boite.upperRightY - v
+            val a = PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT)
+            val quads = FloatArray(s.rects.size * 8)
+            s.rects.forEachIndexed { k, r ->
+                floatArrayOf(x(r.left), y(r.top), x(r.right), y(r.top), x(r.left), y(r.bottom), x(r.right), y(r.bottom))
+                    .copyInto(quads, k * 8)
+            }
+            a.quadPoints = quads
+            a.rectangle = PDRectangle(
+                x(s.rects.minOf { it.left }) - 1, y(s.rects.maxOf { it.bottom }) - 1,
+                s.rects.maxOf { it.right } - s.rects.minOf { it.left } + 2, s.rects.maxOf { it.bottom } - s.rects.minOf { it.top } + 2,
+            )
+            a.color = PDColor(floatArrayOf(1f, 0.85f, 0.1f), PDDeviceRGB.INSTANCE)
+            a.constantOpacity = 0.45f
+            a.constructAppearances(pdf)
+            page.annotations.add(a)
+        }
+        pdf.save(sortie)
     }
 }

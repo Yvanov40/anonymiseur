@@ -2,16 +2,19 @@ package fr.liasse.mobile
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.text.format.DateUtils
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,10 +22,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,21 +35,39 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -56,10 +79,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,26 +91,36 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,39 +129,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-// Couleurs reprises des thèmes « Papier » (clair) et « Graphite » (sombre) de l'application pour ordinateur
-private val Clair = lightColorScheme(
-    primary = Color(0xFF0E2D39), onPrimary = Color.White,
-    secondary = Color(0xFFA77D2F), onSecondary = Color.White,
-    primaryContainer = Color(0xFFDCE6EA), onPrimaryContainer = Color(0xFF0E2D39),
-    secondaryContainer = Color(0xFFE6DCC8), onSecondaryContainer = Color(0xFF3A2D10),
-    background = Color(0xFFF3F1EC), onBackground = Color(0xFF1D2733),
-    surface = Color(0xFFFAF8F4), onSurface = Color(0xFF1D2733),
-    surfaceVariant = Color(0xFFEBE8E1), onSurfaceVariant = Color(0xFF5F6570),
-    surfaceContainer = Color(0xFFF0EDE7), surfaceContainerHigh = Color(0xFFFFFFFF), surfaceContainerLow = Color(0xFFF6F4EF),
-    outline = Color(0xFFCFC8BB), outlineVariant = Color(0xFFE4DFD5),
-)
-private val Sombre = darkColorScheme(
-    primary = Color(0xFF8AB4F8), onPrimary = Color(0xFF0B1A33),
-    secondary = Color(0xFFE2B45A), onSecondary = Color(0xFF2B1D00),
-    primaryContainer = Color(0xFF263A57), onPrimaryContainer = Color(0xFFD6E3FF),
-    secondaryContainer = Color(0xFF4A3B1C), onSecondaryContainer = Color(0xFFFFE0A8),
-    background = Color(0xFF131519), onBackground = Color(0xFFE8EAED),
-    surface = Color(0xFF1C1F25), onSurface = Color(0xFFE8EAED),
-    surfaceVariant = Color(0xFF24282F), onSurfaceVariant = Color(0xFF99A1AC),
-    surfaceContainer = Color(0xFF1C1F25), surfaceContainerHigh = Color(0xFF24282F), surfaceContainerLow = Color(0xFF17191E),
-    outline = Color(0xFF3B414B), outlineVariant = Color(0xFF2F343D),
-)
-
-@Composable
-fun ThemeLiasse(contenu: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Sombre else Clair, content = contenu)
-}
+private val Jaune = Color(0xFFFFD21A)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Appli(vm: AppVM, ouvrir: () -> Unit, exporter: () -> Unit, exporterTable: () -> Unit) {
+fun Appli(vm: AppVM, actions: Actions) {
     var tableOuverte by remember { mutableStateOf(false) }
+    var apparenceOuverte by remember { mutableStateOf(false) }
+    var miniaturesOuvertes by remember { mutableStateOf(false) }
     val annonces = remember { SnackbarHostState() }
     LaunchedEffect(vm.message) {
         vm.message?.let {
@@ -141,43 +149,20 @@ fun Appli(vm: AppVM, ouvrir: () -> Unit, exporter: () -> Unit, exporterTable: ()
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                title = {
-                    Column {
-                        Text("Liasse", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        if (doc != null) {
-                            Text(doc.nom, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                },
-                actions = {
-                    if (doc != null && anonymiser) {
-                        IconButton(onClick = { tableOuverte = true }) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Table de correspondance")
-                        }
-                    }
-                    IconButton(onClick = ouvrir) { Icon(Icons.Default.Add, contentDescription = "Ouvrir un PDF") }
-                },
-            )
+            if (doc != null && vm.recherche != null) BarreRecherche(vm)
+            else BarreTitre(vm, actions, ouvrirTable = { tableOuverte = true }, ouvrirApparence = { apparenceOuverte = true })
         },
+        bottomBar = { if (vm.selection != null) BarreSelection(vm) },
         snackbarHost = { SnackbarHost(annonces) },
         floatingActionButton = {
-            if (doc != null && anonymiser && vm.travail == null && vm.pages.isNotEmpty()) {
-                ExtendedFloatingActionButton(
-                    onClick = exporter,
-                    icon = { Icon(Icons.Default.Share, contentDescription = null) },
-                    text = { Text("Exporter le PDF") },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                )
+            if (doc != null && anonymiser && vm.travail == null && vm.pages.isNotEmpty() && vm.selection == null) {
+                BoutonExporter(actions)
             }
         },
     ) { marges ->
         Column(Modifier.padding(marges).fillMaxSize()) {
             if (doc == null) {
-                Accueil(ouvrir)
+                Accueil(vm, actions.ouvrir)
             } else {
                 ChoixMode(vm)
                 vm.travail?.let { t ->
@@ -185,48 +170,232 @@ fun Appli(vm: AppVM, ouvrir: () -> Unit, exporter: () -> Unit, exporterTable: ()
                     Text(t, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (vm.travail == null && vm.lecture != null && vm.recherche != null) {
+                    Text(vm.lecture ?: "", style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (anonymiser && vm.pages.isNotEmpty()) BarreAnonymiser(vm) { tableOuverte = true }
-                Pages(vm)
+                Pages(vm) { miniaturesOuvertes = true }
             }
         }
     }
     if (tableOuverte) {
         ModalBottomSheet(onDismissRequest = { tableOuverte = false }) {
-            Table(vm, exporterTable) { tableOuverte = false }
+            Table(vm, actions) { tableOuverte = false }
+        }
+    }
+    if (apparenceOuverte) {
+        ModalBottomSheet(onDismissRequest = { apparenceOuverte = false }) { Apparence(vm) }
+    }
+    if (miniaturesOuvertes && doc != null) {
+        ModalBottomSheet(onDismissRequest = { miniaturesOuvertes = false }) {
+            Miniatures(vm, doc) { miniaturesOuvertes = false }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- barres
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BarreTitre(vm: AppVM, actions: Actions, ouvrirTable: () -> Unit, ouvrirApparence: () -> Unit) {
+    val doc = vm.document
+    var menu by remember { mutableStateOf(false) }
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        title = {
+            Column {
+                Text("Liasse", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                if (doc != null) {
+                    Text(doc.nom, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        actions = {
+            if (doc == null) {
+                IconButton(onClick = ouvrirApparence) { Icon(Icons.Default.Settings, contentDescription = "Apparence") }
+                IconButton(onClick = actions.ouvrir) { Icon(Icons.Default.Add, contentDescription = "Ouvrir un PDF") }
+                return@TopAppBar
+            }
+            IconButton(onClick = { vm.ouvrirRecherche() }) { Icon(Icons.Default.Search, contentDescription = "Rechercher") }
+            if (vm.mode == Mode.ANONYMISER) {
+                IconButton(onClick = ouvrirTable) { Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Table de correspondance") }
+            }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Plus") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Ouvrir un PDF") }, onClick = { menu = false; actions.ouvrir() })
+                    DropdownMenuItem(
+                        text = { Text("Enregistrer une copie surlignée") },
+                        enabled = vm.surlignages.isNotEmpty(),
+                        onClick = { menu = false; actions.enregistrerCopie() },
+                    )
+                    DropdownMenuItem(text = { Text("Apparence") }, onClick = { menu = false; ouvrirApparence() })
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("Fermer le document") }, onClick = { menu = false; vm.fermerDocument() })
+                }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BarreRecherche(vm: AppVM) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        navigationIcon = {
+            IconButton(onClick = { vm.fermerRecherche() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Fermer la recherche") }
+        },
+        title = {
+            TextField(
+                value = vm.recherche ?: "",
+                onValueChange = { vm.chercher(it) },
+                placeholder = { Text("Rechercher dans le document") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { vm.allerAuResultat(1) }),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        actions = {
+            val n = vm.resultats.size
+            if ((vm.recherche ?: "").length >= 2) {
+                Text(if (n == 0) "0" else "${vm.rang + 1}/$n", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { vm.allerAuResultat(-1) }, enabled = n > 0) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Précédent")
+            }
+            IconButton(onClick = { vm.allerAuResultat(1) }, enabled = n > 0) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Suivant")
+            }
+        },
+    )
+}
+
+/** Barre du bas pendant une sélection de texte (appui long puis glisser). */
+@Composable
+private fun BarreSelection(vm: AppVM) {
+    val presse = LocalClipboardManager.current
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp) {
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = {
+                presse.setText(AnnotatedString(vm.texteSelection()))
+                vm.selection = null
+                vm.message = "Texte copié."
+            }) { Text("Copier") }
+            if (vm.mode == Mode.LECTURE) TextButton(onClick = { vm.surlignerSelection() }) { Text("Surligner") }
+            TextButton(onClick = { vm.masquerSelection() }) { Text("Masquer") }
+            TextButton(onClick = {
+                val t = vm.texteSelection().replace("\n", " ")
+                vm.selection = null
+                vm.ouvrirRecherche()
+                vm.chercher(t)
+            }) { Text("Chercher") }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { vm.selection = null }) { Icon(Icons.Default.Close, contentDescription = "Annuler la sélection") }
         }
     }
 }
 
 @Composable
-private fun Accueil(ouvrir: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier.size(84.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xFF0E2D39)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("L", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("Liasse", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Lisez vos PDF et anonymisez-les : noms, sociétés, adresses, IBAN, numéros… sont trouvés et masqués partout.\n" +
-                "Tout se fait sur le téléphone, sans connexion : vos documents n'en sortent pas.",
-            textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun BoutonExporter(actions: Actions) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        ExtendedFloatingActionButton(
+            onClick = { menu = true },
+            icon = { Icon(Icons.Default.Share, contentDescription = null) },
+            text = { Text("Exporter le PDF") },
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
         )
-        Spacer(Modifier.height(28.dp))
-        Button(onClick = ouvrir, contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp)) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Ouvrir un PDF", fontSize = 16.sp)
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Enregistrer sur le téléphone…") }, onClick = { menu = false; actions.exporter() })
+            DropdownMenuItem(text = { Text("Partager (mail, messagerie…)") }, onClick = { menu = false; actions.partager() })
         }
     }
 }
+
+// ---------------------------------------------------------------------- accueil
+
+@Composable
+private fun Accueil(vm: AppVM, ouvrir: () -> Unit) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        item {
+            Box(
+                Modifier.size(84.dp).clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("L", color = MaterialTheme.colorScheme.onPrimary, fontSize = 40.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(20.dp))
+            Text("Liasse", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Lisez, cherchez et surlignez vos PDF, et anonymisez-les : noms, sociétés, adresses, IBAN, numéros… sont " +
+                    "trouvés et masqués partout.\nTout se fait sur le téléphone, sans connexion : vos documents n'en sortent pas.",
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(24.dp))
+            Button(onClick = ouvrir, contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp)) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Ouvrir un PDF", fontSize = 16.sp)
+            }
+            if (vm.recents.isNotEmpty()) {
+                Spacer(Modifier.height(32.dp))
+                Text("Récents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+        items(vm.recents, key = { it.uri }) { r ->
+            Surface(
+                shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(14.dp)).clickable { vm.ouvrirRecent(r) },
+            ) {
+                Row(Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(width = 34.dp, height = 42.dp).clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("PDF", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(r.nom, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                        val quand = DateUtils.getRelativeTimeSpanString(r.date, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+                        Text("$quand · ${r.pages} page(s)", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { vm.oublierRecent(r) }) {
+                        Icon(Icons.Default.Close, contentDescription = "Retirer des récents", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- document
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -242,30 +411,40 @@ private fun ChoixMode(vm: AppVM) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BarreAnonymiser(vm: AppVM, ouvrirTable: () -> Unit) {
     val masquees = vm.entrees.count { it.masquee }
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(onClick = ouvrirTable, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
-            Text("$masquees / ${vm.entrees.size} masquée(s) · table", style = MaterialTheme.typography.bodyMedium,
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 2.dp)) {
+        TextButton(onClick = ouvrirTable, contentPadding = PaddingValues(0.dp)) {
+            val zones = if (vm.zones.isEmpty()) "" else " · ${vm.zones.size} zone(s)"
+            Text("$masquees / ${vm.entrees.size} masquée(s)$zones · voir la table", style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
         }
-        Spacer(Modifier.width(8.dp))
-        Text("Voir dessous", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1)
-        Spacer(Modifier.width(6.dp))
-        Switch(checked = vm.voirDessous, onCheckedChange = { vm.voirDessous = it })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(
+                selected = vm.outilZone,
+                onClick = {
+                    vm.outilZone = !vm.outilZone
+                    if (vm.outilZone) vm.message = "Zone : appui long sur la page, puis glissez pour l'encadrer."
+                },
+                label = { Text("Zone au doigt") },
+            )
+            Spacer(Modifier.weight(1f))
+            Text("Voir dessous", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Spacer(Modifier.width(6.dp))
+            Switch(checked = vm.voirDessous, onCheckedChange = { vm.voirDessous = it })
+        }
     }
 }
 
 @Composable
-private fun Pages(vm: AppVM) {
+private fun Pages(vm: AppVM, ouvrirMiniatures: () -> Unit) {
     val doc = vm.document ?: return
-    val fondDocument = if (isSystemInDarkTheme()) Color(0xFF0E1013) else Color(0xFFE4E1DA)
-    BoxWithConstraints(Modifier.fillMaxSize().background(fondDocument)) {
+    LaunchedEffect(doc) {
+        snapshotFlow { vm.liste.firstVisibleItemIndex }.collect { vm.noterPage(it) }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(LocalAmbiance.current.document))) {
         val largeurVue = maxWidth - 16.dp
         val largeurVuePx = with(LocalDensity.current) { largeurVue.toPx() }
         LazyColumn(
@@ -289,17 +468,20 @@ private fun Pages(vm: AppVM) {
             items(doc.nbPages) { i -> VuePage(vm, doc, i, largeurVue * vm.zoom) }
         }
         Surface(
-            Modifier.align(Alignment.BottomStart).padding(12.dp),
+            Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(50)).clickable(onClick = ouvrirMiniatures),
             shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 2.dp,
         ) {
-            Text("${vm.liste.firstVisibleItemIndex + 1} / ${doc.nbPages}", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            Text("${vm.liste.firstVisibleItemIndex + 1} / ${doc.nbPages}", Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.labelLarge)
         }
     }
 }
 
+private fun DrawScope.rectPoints(r: android.graphics.RectF, e: Float): Pair<Offset, Size> =
+    Offset(r.left * e, r.top * e) to Size(r.width() * e, r.height() * e)
+
 @Composable
-private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: androidx.compose.ui.unit.Dp) {
+private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: Dp) {
     val (lPt, hPt) = doc.tailles[i]
     val hauteur = largeur * (hPt / lPt)
     val pixels = with(LocalDensity.current) { largeur.toPx() }.roundToInt().coerceAtMost(2400)
@@ -307,6 +489,8 @@ private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: androidx.compo
         value = withContext(Dispatchers.IO) { runCatching { doc.image(i, pixels).asImageBitmap() }.getOrNull() }
     }
     val anonymiser = vm.mode == Mode.ANONYMISER
+    val vibreur = LocalHapticFeedback.current
+    val couleurs = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth().height(hauteur).clipToBounds()) {
         Box(
             Modifier
@@ -316,44 +500,134 @@ private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: androidx.compo
                 .offset { IntOffset(vm.decalage.roundToInt(), 0) }
                 .shadow(2.dp)
                 .background(Color.White)
-                .pointerInput(anonymiser, i) {
+                .pointerInput(i) {
                     detectTapGestures(
                         onDoubleTap = {
                             vm.zoom = if (vm.zoom > 1.05f) 1f else 2f
                             vm.decalage = 0f
                         },
-                        onTap = { pos ->
-                            if (anonymiser) vm.toucher(i, pos.x / size.width * lPt, pos.y / size.height * hPt)
+                        onLongPress = {},  // l'appui long sert à sélectionner (ci-dessous)
+                        onTap = { pos -> vm.toucher(i, pos.x / size.width * lPt, pos.y / size.height * hPt) },
+                    )
+                }
+                .pointerInput(i) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { pos ->
+                            vibreur.performHapticFeedback(HapticFeedbackType.LongPress)
+                            vm.debutGeste(i, pos.x / size.width * lPt, pos.y / size.height * hPt)
                         },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            vm.continuerGeste(i, change.position.x / size.width * lPt, change.position.y / size.height * hPt)
+                        },
+                        onDragEnd = { vm.finirGeste() },
+                        onDragCancel = { vm.finirGeste() },
                     )
                 },
         ) {
             image?.let { Image(it, contentDescription = "Page ${i + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
             val page = vm.pages.getOrNull(i)
-            if (anonymiser && page != null) {
-                val bandes = vm.bandes[i].orEmpty()
-                val accent = MaterialTheme.colorScheme.secondary
-                Canvas(Modifier.fillMaxSize()) {
-                    val e = size.width / lPt
-                    val ecriture = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; typeface = Typeface.DEFAULT_BOLD }
-                    for (b in bandes) {
-                        val entree = vm.entree(b.cle) ?: continue
-                        for (r in rectangles(page, b)) {
-                            val o = Offset(r.left * e, r.top * e)
-                            val t = Size(r.width() * e, r.height() * e)
-                            if (!entree.masquee) {
-                                drawRect(accent, o, t, style = Stroke(width = 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))))
-                                continue
-                            }
-                            drawRect(Color.Black.copy(alpha = if (vm.voirDessous) 0.35f else 1f), o, t)
-                            ecriture.textSize = t.height * 0.72f
-                            val l = ecriture.measureText(entree.def.code)
-                            if (!vm.voirDessous && l < t.width - 2) {
-                                drawContext.canvas.nativeCanvas.drawText(entree.def.code, o.x + (t.width - l) / 2,
-                                    o.y + t.height / 2 + ecriture.textSize * 0.36f, ecriture)
-                            }
+            Canvas(Modifier.fillMaxSize()) {
+                val e = size.width / lPt
+                // surlignages (lecture)
+                for (s in vm.surlignages) if (s.page == i) for (r in s.rects) {
+                    val (o, t) = rectPoints(r, e)
+                    drawRect(Jaune.copy(alpha = 0.42f), o, t)
+                }
+                // résultats de recherche (celui en cours plus marqué)
+                if (page != null) {
+                    vm.resultats.forEachIndexed { k, res ->
+                        if (res.page != i) return@forEachIndexed
+                        for (r in rectanglesMots(page, res.mots)) {
+                            val (o, t) = rectPoints(r, e)
+                            if (k == vm.rang) {
+                                drawRect(couleurs.secondary.copy(alpha = 0.45f), o, t)
+                                drawRect(couleurs.secondary, o, t, style = Stroke(width = 2f))
+                            } else drawRect(couleurs.primary.copy(alpha = 0.22f), o, t)
                         }
                     }
+                }
+                // sélection en cours
+                val sel = vm.selection
+                if (sel != null && sel.page == i && page != null) {
+                    for (r in rectanglesMots(page, sel.indices.toList())) {
+                        val (o, t) = rectPoints(r, e)
+                        drawRect(couleurs.primary.copy(alpha = 0.3f), o, t)
+                    }
+                }
+                if (!anonymiser) return@Canvas
+                val ecriture = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; typeface = Typeface.DEFAULT_BOLD }
+                if (page != null) for (b in vm.bandes[i].orEmpty()) {
+                    val entree = vm.entree(b.cle) ?: continue
+                    for (r in rectangles(page, b)) {
+                        val (o, t) = rectPoints(r, e)
+                        if (!entree.masquee) {
+                            drawRect(couleurs.secondary, o, t, style = Stroke(width = 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))))
+                            continue
+                        }
+                        drawRect(Color.Black.copy(alpha = if (vm.voirDessous) 0.35f else 1f), o, t)
+                        ecriture.textSize = t.height * 0.72f
+                        val l = ecriture.measureText(entree.def.code)
+                        if (!vm.voirDessous && l < t.width - 2) {
+                            drawContext.canvas.nativeCanvas.drawText(entree.def.code, o.x + (t.width - l) / 2,
+                                o.y + t.height / 2 + ecriture.textSize * 0.36f, ecriture)
+                        }
+                    }
+                }
+                for ((n, r) in vm.zones) if (n == i) {
+                    val (o, t) = rectPoints(r, e)
+                    drawRect(Color.Black.copy(alpha = if (vm.voirDessous) 0.35f else 1f), o, t)
+                }
+                vm.zoneEnCours?.let { (n, r) ->
+                    if (n != i) return@let
+                    val propre = android.graphics.RectF(r).apply { sort() }
+                    val (o, t) = rectPoints(propre, e)
+                    drawRect(Color.Black.copy(alpha = 0.3f), o, t)
+                    drawRect(couleurs.secondary, o, t, style = Stroke(width = 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f))))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- feuilles du bas
+
+@Composable
+private fun Miniatures(vm: AppVM, doc: DocumentPdf, fermer: () -> Unit) {
+    val portee = rememberCoroutineScope()
+    val actuelle = vm.liste.firstVisibleItemIndex
+    Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 16.dp)) {
+        Text("Pages", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(96.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            items(doc.nbPages) { i ->
+                val (l, h) = doc.tailles[i]
+                val vignette by produceState<ImageBitmap?>(null, doc, i) {
+                    value = withContext(Dispatchers.IO) { runCatching { doc.image(i, 220).asImageBitmap() }.getOrNull() }
+                }
+                Column(
+                    Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                        fermer()
+                        portee.launch { vm.liste.scrollToItem(i) }
+                    }.padding(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(l / h)
+                            .border(if (i == actuelle) 2.dp else 1.dp,
+                                if (i == actuelle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+                            .background(Color.White),
+                    ) {
+                        vignette?.let { Image(it, contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("${i + 1}", style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (i == actuelle) FontWeight.Bold else FontWeight.Normal)
                 }
             }
         }
@@ -361,13 +635,67 @@ private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: androidx.compo
 }
 
 @Composable
-private fun Table(vm: AppVM, exporterTable: () -> Unit, fermer: () -> Unit) {
+private fun Apparence(vm: AppVM) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+        Text("Apparence", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Les mêmes thèmes que Liasse sur ordinateur.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        for (ligne in AMBIANCES.chunked(2)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                for (a in ligne) {
+                    val choisi = vm.ambiance == a.cle
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                            .border(if (choisi) 2.5.dp else 1.dp,
+                                if (choisi) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(14.dp))
+                            .clickable { vm.choisirAmbiance(a.cle) }
+                            .padding(8.dp),
+                    ) {
+                        // aperçu : fond, carte, texte, couleur principale et secondaire
+                        Box(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(9.dp)).background(Color(a.fond))) {
+                            Column(
+                                Modifier.padding(8.dp).fillMaxSize().clip(RoundedCornerShape(6.dp)).background(Color(a.carte)).padding(6.dp),
+                            ) {
+                                Text("Aa", color = Color(a.texte), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(width = 26.dp, height = 8.dp).clip(CircleShape).background(Color(a.accent)))
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(a.second)))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(a.nom, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f), maxLines = 1)
+                            if (a.sombre) Text("sombre", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (ligne.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Passer en sombre avec le téléphone", style = MaterialTheme.typography.bodyLarge)
+                Text("Graphite la nuit si le thème choisi est clair", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = vm.suivreSysteme, onCheckedChange = { vm.changerSuivreSysteme(it) })
+        }
+    }
+}
+
+@Composable
+private fun Table(vm: AppVM, actions: Actions, fermer: () -> Unit) {
     var filtre by remember { mutableStateOf("") }
     var nouveau by remember { mutableStateOf("") }
     val portee = rememberCoroutineScope()
-    Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(horizontal = 16.dp)) {
         Text("Table de correspondance", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Interrupteur : masquer ou laisser visible partout. Touchez une ligne pour la voir dans le document.",
+        Text("Interrupteur : masquer ou laisser visible partout. Touchez une ligne pour la voir dans le document." +
+            (vm.nomCle?.let { "\nClé reprise : $it (mêmes codes)." } ?: ""),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -414,8 +742,17 @@ private fun Table(vm: AppVM, exporterTable: () -> Unit, fermer: () -> Unit) {
                 }
             }
         }
-        TextButton(onClick = exporterTable, modifier = Modifier.padding(vertical = 4.dp)) {
-            Text("Enregistrer la table (.csv) — à garder à part")
+        HorizontalDivider()
+        Text("La clé contient les vraies valeurs : gardez-la à part. Reprise plus tard (ici ou sur ordinateur), elle " +
+            "redonne les mêmes codes et permet de remettre le PDF en clair.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = actions.exporterCle, modifier = Modifier.weight(1f)) { Text("Enregistrer la clé", maxLines = 1) }
+            OutlinedButton(onClick = actions.reprendreCle, modifier = Modifier.weight(1f)) { Text("Reprendre une clé", maxLines = 1) }
+        }
+        TextButton(onClick = actions.exporterTable, modifier = Modifier.padding(bottom = 4.dp)) {
+            Text("Table en tableur (.csv)")
         }
     }
 }

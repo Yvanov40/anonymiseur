@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seul le PDF anonymisé préparé pour « Partager » est rendu lisible par l'application choisie. -->
+<paths>
+    <cache-path name="partage" path="partage/" />
+</paths>

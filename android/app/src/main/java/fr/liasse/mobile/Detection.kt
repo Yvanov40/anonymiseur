@@ -302,8 +302,12 @@ class Detecteur(motsCourants: Collection<String>, villes: Collection<String>) {
     /** Lignes de la table : une par valeur distincte, codes numérotés par type dans l'ordre du document. */
     fun definitions(trouves: List<Trouve>, existantes: List<Definition> = emptyList()): List<Definition> {
         val liste = existantes.toMutableList()
+        // numérotation qui reprend après le plus grand code existant (clé reprise d'un autre document : P1…P7 -> P8)
         val compteurs = mutableMapOf<String, Int>()
-        existantes.forEach { compteurs[it.type] = (compteurs[it.type] ?: 0) + 1 }
+        existantes.forEach { d ->
+            val n = d.code.dropWhile { !it.isDigit() }.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+            compteurs[d.type] = maxOf(compteurs[d.type] ?: 0, n)
+        }
         for (t in trouves.sortedWith(compareBy({ it.page }, { it.debut }))) {
             val cle = valeurNormale(t.valeur)
             if (cle.isEmpty() || liste.any { it.cle == cle }) continue
