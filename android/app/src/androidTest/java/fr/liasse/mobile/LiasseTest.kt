@@ -224,7 +224,7 @@ class LiasseTest {
         val lu = photo.lireMots {}[0].texte
         assertTrue(lu, lu.contains("FONTANEL"))
         val types = d.detecter(photo.lireMots {}).map { it.type }
-        assertTrue(types.toString(), "PERSONNE" in types && "TELEPHONE" in types)
+        assertTrue("$types / $lu", "PERSONNE" in types && "TELEPHONE" in types)
         photo.fermer()
 
         // ancien format : message clair
