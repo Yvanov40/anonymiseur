@@ -25,7 +25,7 @@ class CleTest {
         val suite = detecteur.definitions(listOf(Trouve("PERSONNE", "Jean Mercier", 0, 0)), defs)
         assertEquals("P4", suite.last().code)
 
-        val texte = Cle.ecrire(suite, mapOf("bail_caviarde.pdf" to (2 to listOf(Position(0, 10f, 20f, 80f, 32f, "Jean Mercier")))), ordinateur)
+        val texte = Cle.ecrire(suite, mapOf("bail_caviarde.pdf" to Export(2, listOf(Position(0, 10f, 20f, 80f, 32f, "Jean Mercier")), "ab12")), ordinateur)
         val j = JSONObject(texte)
         val etiquettes = j.getJSONObject("etiquettes")
         assertEquals("Jean Mercier", etiquettes.getJSONObject("[PERSONNE_4]").getString("valeur"))
@@ -39,6 +39,7 @@ class CleTest {
         assertEquals(0, bande.getInt(0))
         assertEquals("Jean Mercier", bande.getString(5))
         assertEquals(2, cav.getJSONObject("bail_caviarde.pdf").getInt("pages"))
+        assertEquals("ab12", cav.getJSONObject("bail_caviarde.pdf").getString("empreinte"))
     }
 
     @Test

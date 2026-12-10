@@ -22,8 +22,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.OutputStream
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class Mode { LECTURE, ANONYMISER }
+
+const val ZOOM_MAX = 5f
 
 /** Ligne de la table de correspondance affichée (la case « masquer » se change à la main). */
 class Entree(val def: Definition) {
@@ -90,7 +93,9 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     private var definitionsReprises: List<Definition> = emptyList()
     var nomCle by mutableStateOf<String?>(null)
         private set
-    private val exports = mutableMapOf<String, Pair<Int, List<Position>>>()
+    private val exports = mutableMapOf<String, Export>()
+    /** Fichier de la clé enregistrée ou reprise : complété tout seul à chaque export. */
+    private var cleUri: Uri? = null
     var aPartager by mutableStateOf<File?>(null)    // fichier prêt : l'écran ouvre « Partager »
 
     private val detecteur by lazy {
@@ -461,9 +466,30 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun zoomer(facteur: Float, deplacement: Float, largeurVue: Float) {
-        zoom = (zoom * facteur).coerceIn(1f, 4f)
-        decalage = (decalage + deplacement).coerceIn(-(largeurVue * zoom - largeurVue), 0f)
+    /**
+     * Zoom qui garde sous les doigts le point touché : le point (deX, deY) de l'écran vient en (versX, versY).
+     * x : depuis le bord gauche des pages ; y : depuis le haut de la liste (marge comprise).
+     */
+    fun zoomAutour(nouveau: Float, deX: Float, deY: Float, versX: Float, versY: Float, largeurVue: Float) {
+        val z2 = nouveau.coerceIn(1f, ZOOM_MAX)
+        val f = z2 / zoom
+        val info = liste.layoutInfo
+        val yDe = deY + info.viewportStartOffset
+        val yVers = versY + info.viewportStartOffset
+        val item = info.visibleItemsInfo.lastOrNull { it.offset <= yDe } ?: info.visibleItemsInfo.firstOrNull()
+        if (item != null) {
+            val dedans = yDe - item.offset
+            liste.requestScrollToItem(item.index, (dedans * f - yVers).roundToInt())
+        }
+        zoom = z2
+        decalage = (versX - (deX - decalage) * f).coerceIn(-(largeurVue * z2 - largeurVue), 0f)
+    }
+
+    /** Déplacement au doigt : horizontal (page agrandie) ; renvoie la part horizontale effectivement prise. */
+    fun deplacerX(dx: Float, largeurVue: Float): Float {
+        val avant = decalage
+        decalage = (decalage + dx).coerceIn(-(largeurVue * zoom - largeurVue), 0f)
+        return decalage - avant
     }
 
     // ------------------------------------------------------------------ enregistrer, exporter, partager
@@ -486,7 +512,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
 
     val nomExport: String get() = "${document?.nom ?: "document"}_caviarde.pdf"
 
-    private suspend fun exporterVers(sortie: () -> OutputStream, nom: String): Result<Int> {
+    private suspend fun exporterVers(sortie: () -> OutputStream, nom: String, uri: Uri? = null): Result<Int> {
         val doc = document ?: return Result.failure(IllegalStateException("aucun document"))
         val masquees = entrees.filter { it.masquee }.associate { it.def.cle to it.def.code }
         val zonesPages = zones.groupBy({ it.first }, { it.second })
@@ -495,10 +521,19 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         travail = "Export…"
         val res = withContext(Dispatchers.IO) {
             runCatching {
-                val positions = sortie().use { s ->
+                // empreinte du fichier produit : la clé le retrouve même s'il est renommé
+                val empreinte = java.security.MessageDigest.getInstance("SHA-256")
+                val positions = java.security.DigestOutputStream(sortie(), empreinte).use { s ->
                     exporterPdf(doc, lus, bd, masquees, s, zonesPages) { t -> viewModelScope.launch { travail = t } }
                 }
-                exports[nom] = doc.nbPages to positions
+                // nom réellement choisi dans la fenêtre d'enregistrement (s'il a été changé)
+                var nomReel = nom
+                if (uri != null) runCatching {
+                    getApplication<Application>().contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() }?.let { nomReel = it }
+                    }
+                }
+                exports[nomReel] = Export(doc.nbPages, positions, empreinte.digest().joinToString("") { "%02x".format(it) })
                 masquees.size + zonesPages.values.sumOf { it.size }
             }
         }
@@ -508,8 +543,8 @@ class AppVM(app: Application) : AndroidViewModel(app) {
 
     fun exporter(uri: Uri, nom: String = nomExport) {
         viewModelScope.launch {
-            val res = exporterVers({ getApplication<Application>().contentResolver.openOutputStream(uri)!! }, nom)
-            message = res.fold({ "PDF anonymisé enregistré ($it élément(s) masqué(s)). Gardez aussi la clé : table › « Enregistrer la clé »." },
+            val res = exporterVers({ getApplication<Application>().contentResolver.openOutputStream(uri)!! }, nom, uri)
+            message = res.fold({ n -> "PDF anonymisé enregistré ($n élément(s) masqué(s)). " + completerCle() },
                 { "L'export a échoué : ${it.message}" })
         }
     }
@@ -521,7 +556,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             dossier.listFiles()?.forEach { it.delete() }
             val f = File(dossier, nomExport)
             val res = exporterVers({ f.outputStream() }, nomExport)
-            res.onSuccess { aPartager = f }.onFailure { message = "L'export a échoué : ${it.message}" }
+            res.onSuccess { aPartager = f; message = completerCle() }.onFailure { message = "L'export a échoué : ${it.message}" }
         }
     }
 
@@ -538,14 +573,48 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     val texte = Cle.ecrire(defs, exports, cleReprise)
-                    getApplication<Application>().contentResolver.openOutputStream(uri)!!.use { it.write(texte.toByteArray(Charsets.UTF_8)) }
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(texte.toByteArray(Charsets.UTF_8)) }
                     texte
                 }
             }
-            res.onSuccess { cleReprise = it }
-            message = res.fold({ "Clé enregistrée : mêmes codes la prochaine fois, et remise en clair possible avec Liasse sur ordinateur." },
-                { "Échec : ${it.message}" })
+            res.onSuccess { cleReprise = it; retenirCle(uri) }
+            message = res.fold({
+                if (exports.isEmpty()) "Clé enregistrée. Aucun PDF exporté pour l'instant : elle sera complétée toute seule " +
+                    "à l'export (position des bandes, pour la remise en clair)."
+                else "Clé enregistrée avec ${exports.size} PDF exporté(s) : remise en clair possible avec Liasse sur ordinateur."
+            }, { "Échec : ${it.message}" })
         }
+    }
+
+    private fun retenirCle(uri: Uri) {
+        cleUri = uri
+        runCatching {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+    }
+
+    /**
+     * Ajoute le PDF qui vient d'être exporté à la clé déjà enregistrée ou reprise (relue d'abord : rien n'est perdu).
+     * Renvoie la phrase à afficher.
+     */
+    private suspend fun completerCle(): String {
+        val uri = cleUri ?: return "Enregistrez maintenant la clé (table › « Enregistrer la clé ») : elle garde la position " +
+            "des bandes pour remettre ce PDF en clair."
+        val defs = toutesLesDefinitions()
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                val r = getApplication<Application>().contentResolver
+                val actuelle = runCatching { r.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull() ?: cleReprise
+                val texte = Cle.ecrire(defs, exports, actuelle)
+                r.openOutputStream(uri, "wt")!!.use { it.write(texte.toByteArray(Charsets.UTF_8)) }
+                texte
+            }
+        }
+        return res.fold({ cleReprise = it; "Clé « ${nomCle ?: Cle.NOM} » complétée." }, {
+            cleUri = null
+            "La clé n'a pas pu être complétée : enregistrez-la (table › « Enregistrer la clé »)."
+        })
     }
 
     /** Reprend une clé (d'ordinateur ou du téléphone) : mêmes codes pour les mêmes valeurs, numérotation qui suit. */
@@ -564,6 +633,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             }
             res.onSuccess { (nom, texte, defs) ->
                 cleReprise = texte
+                retenirCle(uri)
                 definitionsReprises = defs
                 nomCle = nom
                 if (document != null && mode == Mode.ANONYMISER) analyser() else analysee = false

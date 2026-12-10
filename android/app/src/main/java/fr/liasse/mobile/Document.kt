@@ -208,9 +208,18 @@ fun exporterPdf(
                     }
                 }
             }
+            val dejaNotes = caches.toSet()
             for (z in zones[i].orEmpty()) {
                 c.drawRect(RectF(z.left * e, z.top * e, z.right * e, z.bottom * e), noir)
-                page?.mots?.forEachIndexed { k, m -> if (z.coupe(m)) caches += k }
+                if (page == null) continue
+                val dedans = page.mots.indices.filter { k -> z.coupe(page.mots[k]) }
+                caches += dedans
+                // texte sous la zone, ligne par ligne : la clé permet aussi de le remettre en clair
+                val aNoter = dedans.filter { it !in dejaNotes }
+                for (r in rectangles(page, Bande("", i, aNoter))) {
+                    val texte = aNoter.map { page.mots[it] }.filter { m -> r.coupe(m) }.joinToString(" ") { it.texte }
+                    if (texte.isNotBlank()) positions += Position(i, r.left, r.top, r.right, r.bottom, texte)
+                }
             }
             val pdPage = PDPage(PDRectangle(l, h))
             pdf.addPage(pdPage)

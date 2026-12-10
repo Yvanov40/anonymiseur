@@ -10,8 +10,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import kotlin.math.abs
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.rememberSplineBasedDecay
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -452,29 +462,94 @@ private fun Pages(vm: AppVM, ouvrirMiniatures: () -> Unit) {
         vm.defilerVers = null
         vm.liste.animateScrollToItem(page, decale)
     }
+    val portee = rememberCoroutineScope()
+    val decroissance = rememberSplineBasedDecay<Float>()
+    var elan by remember { mutableStateOf<Job?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(LocalAmbiance.current.document))) {
         val largeurVue = maxWidth - 16.dp
-        val largeurVuePx = with(LocalDensity.current) { largeurVue.toPx() }
+        val densite = LocalDensity.current
+        val largeurVuePx = with(densite) { largeurVue.toPx() }
+        val marge = with(densite) { 8.dp.toPx() }
+        // élan après un glissé : vertical (liste) et horizontal (page agrandie)
+        suspend fun lancer(v: Velocity) = coroutineScope {
+            launch {
+                vm.liste.scroll {
+                    var prec = 0f
+                    AnimationState(0f, -v.y).animateDecay(decroissance) {
+                        val d = value - prec
+                        prec = value
+                        if (abs(d - scrollBy(d)) > 0.5f) cancelAnimation()
+                    }
+                }
+            }
+            if (vm.zoom > 1.01f) launch {
+                var prec = 0f
+                AnimationState(0f, v.x).animateDecay(decroissance) {
+                    val d = value - prec
+                    prec = value
+                    if (abs(vm.deplacerX(d, largeurVuePx)) < 0.01f && abs(d) > 0.5f) cancelAnimation()
+                }
+            }
+        }
         LazyColumn(
             state = vm.liste,
-            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
-                // deux doigts : zoom et déplacement ; un doigt : défilement normal de la liste
+            // un doigt : la page suit le doigt dans tous les sens (haut, bas, côtés quand elle est agrandie), avec élan ;
+            // deux doigts : zoom autour des doigts. L'appui long reste libre pour sélectionner ou tracer une zone.
+            userScrollEnabled = false,
+            modifier = Modifier.fillMaxSize().pointerInput(largeurVuePx) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    do {
+                    val premier = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    elan?.cancel()
+                    val suivi = VelocityTracker()
+                    suivi.addPosition(premier.uptimeMillis, premier.position)
+                    var glisse = false
+                    var pince = false
+                    var laisse = false
+                    var cumul = Offset.Zero
+                    while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
-                        if (ev.changes.count { it.pressed } >= 2) {
-                            vm.zoomer(ev.calculateZoom(), ev.calculatePan().x, largeurVuePx)
+                        val appuyes = ev.changes.filter { it.pressed }
+                        if (appuyes.isEmpty()) break
+                        if (laisse) continue
+                        if (appuyes.size >= 2) {
+                            pince = true
+                            val de = ev.calculateCentroid(useCurrent = false)
+                            val vers = ev.calculateCentroid(useCurrent = true)
+                            if (de.isSpecified && vers.isSpecified) {
+                                vm.zoomAutour(vm.zoom * ev.calculateZoom(), de.x - marge, de.y, vers.x - marge, vers.y, largeurVuePx)
+                            }
                             ev.changes.forEach { it.consume() }
+                            continue
                         }
-                    } while (ev.changes.any { it.pressed })
+                        if (pince) { ev.changes.forEach { it.consume() }; continue }  // fin d'un zoom : pas de saut
+                        val c = appuyes.first()
+                        val d = c.position - c.previousPosition
+                        if (!glisse) {
+                            cumul += d
+                            if (cumul.getDistance() < viewConfiguration.touchSlop) continue
+                            if (c.uptimeMillis - premier.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) {
+                                laisse = true  // appui long puis glissé : sélection ou zone
+                                continue
+                            }
+                            glisse = true
+                        }
+                        vm.deplacerX(d.x, largeurVuePx)
+                        vm.liste.dispatchRawDelta(-d.y)
+                        suivi.addPosition(c.uptimeMillis, c.position)
+                        c.consume()
+                    }
+                    if (glisse) {
+                        val v = suivi.calculateVelocity()
+                        elan = portee.launch { lancer(v) }
+                    }
                 }
             },
             contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(doc.nbPages) { i -> VuePage(vm, doc, i, largeurVue * vm.zoom) }
+            items(doc.nbPages) { i -> VuePage(vm, doc, i, largeurVue * vm.zoom, largeurVue) }
         }
+        if (doc.nbPages > 2) BarreDefilement(vm, doc.nbPages, Modifier.align(Alignment.CenterEnd))
         Surface(
             Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(50)).clickable(onClick = ouvrirMiniatures),
             shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 2.dp,
@@ -485,14 +560,69 @@ private fun Pages(vm: AppVM, ouvrirMiniatures: () -> Unit) {
     }
 }
 
+private val PALIERS = listOf(1f, 1.5f, 2f, 3f, 4f, 5f)
+
+/** Poignée à droite pour aller vite n'importe où dans un long document. */
+@Composable
+private fun BarreDefilement(vm: AppVM, nbPages: Int, modifier: Modifier) {
+    var tenue by remember { mutableStateOf(false) }
+    val etat = vm.liste
+    val premier = etat.firstVisibleItemIndex
+    val taille = etat.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.coerceAtLeast(1) ?: 1
+    val fraction = ((premier + etat.firstVisibleItemScrollOffset.toFloat() / taille) / nbPages).coerceIn(0f, 1f)
+    val hauteurPoignee = 56.dp
+    BoxWithConstraints(modifier.fillMaxHeight().padding(vertical = 12.dp).width(36.dp)) {
+        val hauteurPx = with(LocalDensity.current) { (maxHeight - hauteurPoignee).toPx() }.coerceAtLeast(1f)
+        val y = (fraction * hauteurPx).roundToInt()
+        fun allerA(yPoignee: Float) {
+            val f = (yPoignee / hauteurPx).coerceIn(0f, 1f) * nbPages
+            val index = f.toInt().coerceAtMost(nbPages - 1)
+            etat.requestScrollToItem(index, ((f - index) * taille).roundToInt())
+        }
+        Box(
+            Modifier.offset { IntOffset(0, y) }.size(36.dp, hauteurPoignee)
+                .pointerInput(nbPages, hauteurPx) {
+                    var position = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { tenue = true; position = y.toFloat() },
+                        onDragEnd = { tenue = false },
+                        onDragCancel = { tenue = false },
+                    ) { change, dy ->
+                        change.consume()
+                        position += dy
+                        allerA(position)
+                    }
+                },
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Box(
+                Modifier.padding(end = 3.dp).size(if (tenue) 8.dp else 5.dp, hauteurPoignee - 12.dp).clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = if (tenue) 0.9f else 0.45f)),
+            )
+        }
+        if (tenue) {
+            Surface(
+                Modifier.offset { IntOffset(0, y) }.offset(x = (-64).dp).padding(top = 12.dp),
+                shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary,
+            ) {
+                Text("${premier + 1}", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
 private fun DrawScope.rectPoints(r: android.graphics.RectF, e: Float): Pair<Offset, Size> =
     Offset(r.left * e, r.top * e) to Size(r.width() * e, r.height() * e)
 
 @Composable
-private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: Dp) {
+private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: Dp, largeurVue: Dp) {
     val (lPt, hPt) = doc.tailles[i]
     val hauteur = largeur * (hPt / lPt)
-    val pixels = with(LocalDensity.current) { largeur.toPx() }.roundToInt().coerceAtMost(2400)
+    // netteté par paliers : pendant un zoom, l'image en place est agrandie au lieu d'être redessinée sans arrêt
+    val palier = PALIERS.firstOrNull { it >= vm.zoom * 0.98f } ?: ZOOM_MAX
+    val largeurVuePx = with(LocalDensity.current) { largeurVue.toPx() }
+    val pixels = (largeurVuePx * palier).roundToInt().coerceAtMost(2400)
     val image by produceState<ImageBitmap?>(null, doc, i, pixels) {
         value = withContext(Dispatchers.IO) { runCatching { doc.image(i, pixels).asImageBitmap() }.getOrNull() }
     }
@@ -510,9 +640,12 @@ private fun VuePage(vm: AppVM, doc: DocumentPdf, i: Int, largeur: Dp) {
                 .background(Color.White)
                 .pointerInput(i) {
                     detectTapGestures(
-                        onDoubleTap = {
-                            vm.zoom = if (vm.zoom > 1.05f) 1f else 2f
-                            vm.decalage = 0f
+                        onDoubleTap = { pos ->
+                            // double appui : agrandit autour du doigt, ou revient à la largeur de l'écran
+                            val item = vm.liste.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i }
+                            val y = (item?.offset ?: 0) - vm.liste.layoutInfo.viewportStartOffset + pos.y
+                            val x = pos.x + vm.decalage
+                            vm.zoomAutour(if (vm.zoom > 1.05f) 1f else 2.5f, x, y, x, y, largeurVuePx)
                         },
                         onLongPress = {},  // l'appui long sert à sélectionner (ci-dessous)
                         onTap = { pos -> vm.toucher(i, pos.x / size.width * lPt, pos.y / size.height * hPt) },

@@ -2277,6 +2277,43 @@ def remettre_dans_texte(texte, etiquettes, inconnues):
     return remplacements
 
 
+def empreinte(chemin):
+    """SHA-256 du fichier : retrouve dans la clé un PDF exporté même s'il a été renommé."""
+    import hashlib
+    h = hashlib.sha256()
+    with open(chemin, "rb") as f:
+        for bloc in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloc)
+    return h.hexdigest()
+
+
+def _nom_sans_copie(nom):
+    """« bail_caviarde (1).pdf », « bail_caviarde-2.pdf », « bail_caviarde - Copie.pdf » -> « bail_caviarde.pdf »."""
+    p = Path(nom)
+    tige = re.sub(r"(\s*\(\d+\)|-\d+|\s+-\s+copie(\s*\(\d+\))?|\s+copie)+$", "", p.stem, flags=re.I)
+    return (tige.strip().lower(), p.suffix.lower())
+
+
+def trouver_caviarde(caviardes, chemin):
+    """Entrée de la clé pour ce PDF / cette image : par son nom, sinon par son empreinte (fichier renommé),
+    sinon par son nom sans « (1) » ou « - Copie » ajouté par le téléchargement."""
+    chemin = Path(chemin)
+    if chemin.name in caviardes:
+        return caviardes[chemin.name]
+    avec_empreinte = [c for c in caviardes.values() if c.get("empreinte")]
+    if avec_empreinte:
+        try:
+            e = empreinte(chemin)
+        except OSError:
+            e = None
+        for c in avec_empreinte:
+            if e and c["empreinte"] == e:
+                return c
+    cible = _nom_sans_copie(chemin.name)
+    proches = [c for nom, c in caviardes.items() if _nom_sans_copie(nom) == cible]
+    return proches[0] if len(proches) == 1 else None
+
+
 def remettre_noms(chemin, cle=None, dossier_sortie=None):
     """Remplace les étiquettes par les vraies valeurs. Renvoie (fichier produit, nb de remplacements, inconnues)."""
     chemin = Path(chemin)
@@ -2286,7 +2323,7 @@ def remettre_noms(chemin, cle=None, dossier_sortie=None):
     donnees = lire_cle(cle)
     etiquettes = donnees["etiquettes"]
     ext = chemin.suffix.lower()
-    caviarde = donnees.get("caviardes", {}).get(chemin.name)
+    caviarde = trouver_caviarde(donnees.get("caviardes", {}), chemin)
     if ext in (".pdf",) + IMAGES and not caviarde:
         raise ValueError(f"{chemin.name} : ce PDF / cette image n'est pas dans la clé (caviardé avant la v30, ou "
                          "renommé) : les données y ont été réellement effacées, utilisez l'original.")

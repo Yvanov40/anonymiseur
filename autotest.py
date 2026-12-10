@@ -391,6 +391,23 @@ def autotest(args):
             note(f"ÉCHEC aller-retour : même code={meme_code}, polo={n_polo}, "
                  f"dossier={sortis5[0].parent if sortis5 else None}, clair={texte_clair[:120]!r}, pages={pages_clair}")
 
+        # --- PDF anonymisé renommé (téléchargement « (1) », envoi par messagerie…) : retrouvé par son empreinte
+        try:
+            import shutil
+            renomme = dossier / "envoye par mail.pdf"
+            shutil.copy(sortis5[0], renomme)
+            clair_r, n_r, _ = A.remettre_noms(renomme, choisi / A.NOM_CLE, dossier_sortie=dossier / "retour2")
+            dr2 = pymupdf.open(clair_r)
+            texte_r = " ".join(pg.get_text() for pg in dr2)
+            dr2.close()
+        except Exception as e:  # noqa: BLE001
+            texte_r, n_r = f"erreur {e}", 0
+        if "Paul VERNIER" in texte_r and "Polo" in texte_r:
+            note(f"OK     PDF renommé remis en clair grâce à l’empreinte gardée dans la clé ({n_r} données)")
+        else:
+            ok = False
+            note(f"ÉCHEC PDF renommé : {texte_r[:120]!r}")
+
         # --- scans photographiés : morceaux d'une même ligne penchée recollés, lignes voisines laissées à part
         from ecriture_scan import fusionner_lignes
         morceaux = [[(110, 276, 190, 292, "Moyennant"), (200, 275, 298, 290, "prix")],      # ligne coupée en deux

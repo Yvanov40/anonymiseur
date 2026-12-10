@@ -500,7 +500,8 @@ class Session:
             positions = [[p, round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2), v]
                          for p, liste in sorted(bandes.items()) for x0, y0, x1, y1, _e, v in liste if v]
             A.ecrire_cle(A.chemin_cle(analyse.chemin, dossier), anon,
-                         {produit.name: {"pages": len(analyse.src), "bandes": positions}})
+                         {produit.name: {"pages": len(analyse.src), "bandes": positions,
+                                         "empreinte": A.empreinte(produit)}})
             journal(f"✓ {analyse.chemin.name} → {produit.name} ({n} éléments masqués)")
             produits.append(produit)
         self.exporte, self.modifie = True, False
@@ -570,7 +571,8 @@ class Session:
             pages[0].save(sortie)
         produit = A.renommer_produit(Path(sortie.stem + source.suffix) if nom else source, sortie, anon) \
             if anonymiser_nom else sortie
-        A.ecrire_cle(A.chemin_cle(source, dossier), anon, {produit.name: {"pages": len(pages), "bandes": positions}})
+        A.ecrire_cle(A.chemin_cle(source, dossier), anon, {produit.name: {"pages": len(pages), "bandes": positions,
+                                                                          "empreinte": A.empreinte(produit)}})
         journal(f"✓ {source.name} → {produit.name} ({n} éléments masqués)")
         return produit
 

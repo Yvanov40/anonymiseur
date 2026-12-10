@@ -2,6 +2,8 @@ package fr.liasse.mobile
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
+import android.view.MotionEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -62,6 +64,9 @@ class LiasseTest {
         }
         // positions des bandes pour la clé (remise en clair sur ordinateur)
         assertTrue(positions.toString(), positions.any { it.page == 0 && it.valeur.contains("VERNET") })
+        // texte sous la zone tracée au doigt : gardé aussi dans la clé
+        val sousZone = pages[1].mots.filter { it.x0 < 300f && it.x1 > 60f && it.y0 < 760f && it.y1 > 700f }
+        if (sousZone.isNotEmpty()) assertTrue(positions.toString(), positions.any { p -> p.page == 1 && sousZone.first().texte in p.valeur })
         PDDocument.load(sortie).use { p ->
             assertEquals(2, p.numberOfPages)
             assertTrue(p.documentInformation.title.isNullOrEmpty())
@@ -232,5 +237,118 @@ class LiasseTest {
         val vieux = File(ctx.cacheDir, "vieux.doc").apply { writeBytes(byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0, 0, 0, 0)) }
         val e = runCatching { Conversion.versPdf(vieux, "vieux.doc", null, File(ctx.cacheDir, "v.pdf")) }.exceptionOrNull()
         assertTrue(e.toString(), e is FormatNonPrisEnCharge)
+    }
+
+    // ---------------------------------------------------------------- doigt simulé
+
+    private fun toucher(action: Int, x: Float, y: Float, debut: Long) {
+        val e = MotionEvent.obtain(debut, SystemClock.uptimeMillis(), action, x, y, 0)
+        instrumentation.sendPointerSync(e)
+        e.recycle()
+    }
+
+    private fun glisser(x0: Float, y0: Float, x1: Float, y1: Float) {
+        val debut = SystemClock.uptimeMillis()
+        toucher(MotionEvent.ACTION_DOWN, x0, y0, debut)
+        for (k in 1..12) {
+            toucher(MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * k / 12, y0 + (y1 - y0) * k / 12, debut)
+            Thread.sleep(16)
+        }
+        toucher(MotionEvent.ACTION_UP, x1, y1, debut)
+        instrumentation.waitForIdleSync()
+        Thread.sleep(700)  // fin de l'élan
+    }
+
+    /** Deux doigts qui s'écartent horizontalement autour de (cx, cy). */
+    private fun pincer(cx: Float, cy: Float, de: Float, a: Float) {
+        val debut = SystemClock.uptimeMillis()
+        val props = Array(2) { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        fun envoyer(action: Int, ecart: Float, n: Int = 2) {
+            val coords = Array(n) { k -> MotionEvent.PointerCoords().apply { x = cx + (if (k == 0) -ecart else ecart); y = cy; pressure = 1f; size = 1f } }
+            val e = MotionEvent.obtain(debut, SystemClock.uptimeMillis(), action, n, props.copyOf(n).requireNoNulls(), coords, 0, 0, 1f, 1f, 0, 0, 0, 0)
+            instrumentation.sendPointerSync(e)
+            e.recycle()
+        }
+        envoyer(MotionEvent.ACTION_DOWN, de, 1)
+        envoyer(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), de)
+        for (k in 1..15) { envoyer(MotionEvent.ACTION_MOVE, de + (a - de) * k / 15); Thread.sleep(16) }
+        envoyer(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), a)
+        envoyer(MotionEvent.ACTION_UP, a, 1)
+        instrumentation.waitForIdleSync()
+        Thread.sleep(300)
+    }
+
+    @Test
+    fun navigationAuDoigt() {
+        val f = copie("contrat.pdf")
+        ActivityScenario.launch(MainActivity::class.java).use { s ->
+            s.onActivity { it.vm.choisirMode(Mode.LECTURE); it.vm.ouvrir(Uri.fromFile(f)) }
+            attendre(s, 30) { it.document != null && it.travail == null && it.lecture == null }
+            Thread.sleep(1500)
+            var l = 0; var h = 0
+            s.onActivity { a -> l = a.window.decorView.width; h = a.window.decorView.height }
+            val cx = l / 2f
+            val cy = h * 0.55f
+            // pincer : zoom autour des doigts
+            pincer(cx, cy, 80f, 260f)
+            var zoom = 1f
+            s.onActivity { zoom = it.vm.zoom }
+            assertTrue("zoom $zoom", zoom > 1.8f)
+            // un seul doigt vers la gauche : la page agrandie suit (avant, il fallait deux doigts)
+            var avant = 0f
+            s.onActivity { avant = it.vm.decalage }
+            glisser(cx + 200f, cy, cx - 200f, cy)
+            var apres = 0f
+            var surlignages = 0
+            var selection: Any? = null
+            s.onActivity { apres = it.vm.decalage; surlignages = it.vm.surlignages.size; selection = it.vm.selection }
+            assertTrue("décalage $avant -> $apres", apres < avant - 150f)
+            assertEquals(0, surlignages)  // le glissé n'est pas pris pour un appui sur un mot
+            assertEquals(null, selection)
+            // un doigt vers le haut : la liste défile, avec élan
+            var y0 = 0
+            s.onActivity { y0 = it.vm.liste.firstVisibleItemIndex * 100000 + it.vm.liste.firstVisibleItemScrollOffset }
+            glisser(cx, h * 0.75f, cx, h * 0.35f)
+            var y1 = 0
+            s.onActivity { y1 = it.vm.liste.firstVisibleItemIndex * 100000 + it.vm.liste.firstVisibleItemScrollOffset }
+            assertTrue("défilement $y0 -> $y1", y1 > y0 + 300)
+            capture("10_zoom_doigt")
+            // double appui : retour à la largeur de l'écran
+            val t = SystemClock.uptimeMillis()
+            toucher(MotionEvent.ACTION_DOWN, cx, cy, t); toucher(MotionEvent.ACTION_UP, cx, cy, t)
+            Thread.sleep(90)
+            val t2 = SystemClock.uptimeMillis()
+            toucher(MotionEvent.ACTION_DOWN, cx, cy, t2); toucher(MotionEvent.ACTION_UP, cx, cy, t2)
+            instrumentation.waitForIdleSync()
+            Thread.sleep(400)
+            s.onActivity { zoom = it.vm.zoom }
+            assertEquals(1f, zoom, 0.01f)
+        }
+    }
+
+    /** Clé : empreinte du PDF exporté, et clé complétée toute seule à l'export suivant. */
+    @Test
+    fun cleCompleteeALExport() {
+        val f = copie("contrat.pdf")
+        val cle = File(ctx.cacheDir, "cle_essai.json").apply { delete() }
+        ActivityScenario.launch(MainActivity::class.java).use { s ->
+            s.onActivity { it.vm.choisirMode(Mode.ANONYMISER); it.vm.ouvrir(Uri.fromFile(f)) }
+            attendre(s, 60) { it.document != null && it.travail == null && it.lecture == null && it.entrees.isNotEmpty() }
+            // clé enregistrée avant tout export
+            s.onActivity { it.vm.exporterCle(Uri.fromFile(cle)) }
+            attendre(s, 20) { cle.exists() && cle.length() > 0 && it.message?.contains("Aucun PDF exporté") == true }
+            // export (partage) : la clé est complétée sans rien faire
+            s.onActivity { it.vm.message = null; it.vm.partager() }
+            attendre(s, 60) { it.message?.contains("complétée") == true }
+            val pdf = File(ctx.cacheDir, "partage/contrat_caviarde.pdf")
+            val j = org.json.JSONObject(cle.readText())
+            val entree = j.getJSONObject("caviardes").getJSONObject("contrat_caviarde.pdf")
+            val attendu = java.security.MessageDigest.getInstance("SHA-256").digest(pdf.readBytes()).joinToString("") { "%02x".format(it) }
+            assertEquals(attendu, entree.getString("empreinte"))
+            val bandes = entree.getJSONArray("bandes")
+            val valeurs = (0 until bandes.length()).map { bandes.getJSONArray(it).getString(5) }
+            assertTrue(valeurs.toString(), valeurs.any { "VERNET" in it } && valeurs.any { "FONTANEL" in it })
+            assertTrue(j.getJSONObject("etiquettes").length() > 3)
+        }
     }
 }

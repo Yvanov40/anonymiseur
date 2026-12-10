@@ -6,6 +6,9 @@ import org.json.JSONObject
 /** Bande d'un PDF exporté, pour la remise en clair : page, rectangle (points) et vraie valeur. */
 data class Position(val page: Int, val x0: Float, val y0: Float, val x1: Float, val y1: Float, val valeur: String)
 
+/** PDF exporté : nombre de pages, bandes, et empreinte SHA-256 du fichier (retrouvé même renommé). */
+data class Export(val pages: Int, val positions: List<Position>, val empreinte: String = "")
+
 /**
  * Clé de pseudonymes au format de Liasse pour ordinateur (« cle_pseudonymes_NE_PAS_PARTAGER.json ») :
  * mêmes codes d'un document à l'autre, et remise en clair sur l'ordinateur des PDF exportés du téléphone.
@@ -48,7 +51,7 @@ object Cle {
      * Clé complétée : l'ancienne (reprise ou déjà enregistrée) + les valeurs de ce document + la position des bandes
      * de chaque PDF exporté (« caviardes »), pour pouvoir le remettre en clair avec Liasse sur ordinateur.
      */
-    fun ecrire(definitions: List<Definition>, caviardes: Map<String, Pair<Int, List<Position>>>, ancienne: String? = null): String {
+    fun ecrire(definitions: List<Definition>, caviardes: Map<String, Export>, ancienne: String? = null): String {
         val racine = ancienne?.let { runCatching { JSONObject(it.removePrefix("﻿")) }.getOrNull() } ?: JSONObject()
         val etiquettes = racine.optJSONObject("etiquettes") ?: JSONObject()
         val table = racine.optJSONObject("table") ?: JSONObject()
@@ -68,10 +71,12 @@ object Cle {
         val cav = racine.optJSONObject("caviardes") ?: JSONObject()
         for ((nom, contenu) in caviardes) {
             val bandes = JSONArray()
-            for (p in contenu.second) {
+            for (p in contenu.positions) {
                 bandes.put(JSONArray().put(p.page).put(arrondi(p.x0)).put(arrondi(p.y0)).put(arrondi(p.x1)).put(arrondi(p.y1)).put(p.valeur))
             }
-            cav.put(nom, JSONObject().put("pages", contenu.first).put("bandes", bandes))
+            val entree = JSONObject().put("pages", contenu.pages).put("bandes", bandes)
+            if (contenu.empreinte.isNotEmpty()) entree.put("empreinte", contenu.empreinte)
+            cav.put(nom, entree)
         }
         racine.put("avertissement", "Ce fichier contient les VRAIES données. Ne jamais le partager ni l'envoyer.")
         racine.put("etiquettes", etiquettes)
