@@ -114,6 +114,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import android.net.Uri
+import android.content.Intent
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -214,7 +217,7 @@ private fun BarreTitre(vm: AppVM, actions: Actions, ouvrirTable: () -> Unit, ouv
         },
         actions = {
             if (doc == null) {
-                IconButton(onClick = ouvrirApparence) { Icon(Icons.Default.Settings, contentDescription = "Apparence") }
+                IconButton(onClick = ouvrirApparence) { Icon(Icons.Default.Settings, contentDescription = "Réglages") }
                 IconButton(onClick = actions.ouvrir) { Icon(Icons.Default.Add, contentDescription = "Ouvrir un document") }
                 return@TopAppBar
             }
@@ -231,7 +234,7 @@ private fun BarreTitre(vm: AppVM, actions: Actions, ouvrirTable: () -> Unit, ouv
                         enabled = vm.surlignages.isNotEmpty(),
                         onClick = { menu = false; actions.enregistrerCopie() },
                     )
-                    DropdownMenuItem(text = { Text("Apparence") }, onClick = { menu = false; ouvrirApparence() })
+                    DropdownMenuItem(text = { Text("Apparence et mise à jour") }, onClick = { menu = false; ouvrirApparence() })
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text("Fermer le document") }, onClick = { menu = false; vm.fermerDocument() })
                 }
@@ -689,7 +692,36 @@ private fun Apparence(vm: AppVM) {
             }
             Switch(checked = vm.suivreSysteme, onCheckedChange = { vm.changerSuivreSysteme(it) })
         }
+        MiseAJour()
     }
+}
+
+/** Page des versions publiées : ouverte dans le navigateur, Liasse elle-même reste sans connexion. */
+const val PAGE_TELECHARGEMENT = "https://github.com/Yvanov40/anonymiseur/releases/latest"
+
+@Composable
+private fun MiseAJour() {
+    val ctx = LocalContext.current
+    val version = remember {
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?"
+    }
+    var erreur by remember { mutableStateOf(false) }
+    Spacer(Modifier.height(20.dp))
+    Text("Mise à jour", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    Text(
+        "Version installée : $version. Le bouton ouvre la page de téléchargement dans le navigateur : " +
+            "Liasse elle-même n'a pas accès à Internet. Ouvrez ensuite le fichier « Liasse-…-Android.apk » " +
+            "téléchargé : la nouvelle version remplace l'ancienne et garde vos réglages et vos récents.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(10.dp))
+    OutlinedButton(onClick = {
+        erreur = runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PAGE_TELECHARGEMENT)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isFailure
+    }) { Text("Télécharger la dernière version") }
+    if (erreur) Text("Aucun navigateur trouvé. Adresse : $PAGE_TELECHARGEMENT", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error)
 }
 
 @Composable
