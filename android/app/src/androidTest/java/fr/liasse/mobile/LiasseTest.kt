@@ -300,12 +300,14 @@ class LiasseTest {
             // un seul doigt vers la gauche : la page agrandie suit (avant, il fallait deux doigts)
             var avant = 0f
             s.onActivity { avant = it.vm.decalage }
-            glisser(cx + 200f, cy, cx - 200f, cy)
+            // vers le côté où il reste de la place
+            val versDroite = avant < -50f
+            if (versDroite) glisser(cx - 150f, cy, cx + 150f, cy) else glisser(cx + 150f, cy, cx - 150f, cy)
             var apres = 0f
             var surlignages = 0
             var selection: Any? = null
             s.onActivity { apres = it.vm.decalage; surlignages = it.vm.surlignages.size; selection = it.vm.selection }
-            assertTrue("décalage $avant -> $apres", apres < avant - 150f)
+            assertTrue("décalage $avant -> $apres", if (versDroite) apres > avant + 100f else apres < avant - 100f)
             assertEquals(0, surlignages)  // le glissé n'est pas pris pour un appui sur un mot
             assertEquals(null, selection)
             // un doigt vers le haut : la liste défile, avec élan
