@@ -3,6 +3,7 @@ package fr.liasse.mobile
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -243,6 +244,7 @@ class LiasseTest {
 
     private fun toucher(action: Int, x: Float, y: Float, debut: Long) {
         val e = MotionEvent.obtain(debut, SystemClock.uptimeMillis(), action, x, y, 0)
+        e.source = InputDevice.SOURCE_TOUCHSCREEN
         instrumentation.uiAutomation.injectInputEvent(e, true)
         e.recycle()
     }
@@ -266,7 +268,8 @@ class LiasseTest {
         fun envoyer(action: Int, ecart: Float, n: Int = 2) {
             val coords = Array(n) { k -> MotionEvent.PointerCoords().apply { x = cx + (if (k == 0) -ecart else ecart); y = cy; pressure = 1f; size = 1f } }
             val e = MotionEvent.obtain(debut, SystemClock.uptimeMillis(), action, n, props.copyOf(n).requireNoNulls(), coords, 0, 0, 1f, 1f, 0, 0, 0, 0)
-            instrumentation.uiAutomation.injectInputEvent(e, true)
+            e.source = InputDevice.SOURCE_TOUCHSCREEN
+        instrumentation.uiAutomation.injectInputEvent(e, true)
             e.recycle()
         }
         envoyer(MotionEvent.ACTION_DOWN, de, 1)
