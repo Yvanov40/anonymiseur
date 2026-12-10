@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -501,7 +502,7 @@ private fun Pages(vm: AppVM, ouvrirMiniatures: () -> Unit) {
                     val premier = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     elan?.cancel()
                     val suivi = VelocityTracker()
-                    suivi.addPosition(premier.uptimeMillis, premier.position)
+                    suivi.addPointerInputChange(premier)
                     var glisse = false
                     var pince = false
                     var laisse = false
@@ -535,7 +536,7 @@ private fun Pages(vm: AppVM, ouvrirMiniatures: () -> Unit) {
                         }
                         vm.deplacerX(d.x, largeurVuePx)
                         vm.liste.dispatchRawDelta(-d.y)
-                        suivi.addPosition(c.uptimeMillis, c.position)
+                        suivi.addPointerInputChange(c)
                         c.consume()
                     }
                     if (glisse) {

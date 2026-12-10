@@ -316,7 +316,7 @@ class LiasseTest {
             glisser(cx, h * 0.75f, cx, h * 0.35f)
             var y1 = 0
             s.onActivity { y1 = it.vm.liste.firstVisibleItemIndex * 100000 + it.vm.liste.firstVisibleItemScrollOffset }
-            assertTrue("défilement $y0 -> $y1", y1 > y0 + 300)
+            assertTrue("défilement $y0 -> $y1 (doigt : ${h * 0.4f})", y1 - y0 >= h * 0.4f * 0.85f)
             capture("10_zoom_doigt")
             // double appui : retour à la largeur de l'écran
             val t = SystemClock.uptimeMillis()
