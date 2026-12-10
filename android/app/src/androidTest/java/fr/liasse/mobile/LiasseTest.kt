@@ -243,7 +243,7 @@ class LiasseTest {
 
     private fun toucher(action: Int, x: Float, y: Float, debut: Long) {
         val e = MotionEvent.obtain(debut, SystemClock.uptimeMillis(), action, x, y, 0)
-        instrumentation.sendPointerSync(e)
+        instrumentation.uiAutomation.injectInputEvent(e, true)
         e.recycle()
     }
 
@@ -266,7 +266,7 @@ class LiasseTest {
         fun envoyer(action: Int, ecart: Float, n: Int = 2) {
             val coords = Array(n) { k -> MotionEvent.PointerCoords().apply { x = cx + (if (k == 0) -ecart else ecart); y = cy; pressure = 1f; size = 1f } }
             val e = MotionEvent.obtain(debut, SystemClock.uptimeMillis(), action, n, props.copyOf(n).requireNoNulls(), coords, 0, 0, 1f, 1f, 0, 0, 0, 0)
-            instrumentation.sendPointerSync(e)
+            instrumentation.uiAutomation.injectInputEvent(e, true)
             e.recycle()
         }
         envoyer(MotionEvent.ACTION_DOWN, de, 1)
@@ -336,11 +336,12 @@ class LiasseTest {
             attendre(s, 60) { it.document != null && it.travail == null && it.lecture == null && it.entrees.isNotEmpty() }
             // clé enregistrée avant tout export
             s.onActivity { it.vm.exporterCle(Uri.fromFile(cle)) }
-            attendre(s, 20) { cle.exists() && cle.length() > 0 && it.message?.contains("Aucun PDF exporté") == true }
-            // export (partage) : la clé est complétée sans rien faire
-            s.onActivity { it.vm.message = null; it.vm.partager() }
-            attendre(s, 60) { it.message?.contains("complétée") == true }
-            val pdf = File(ctx.cacheDir, "partage/contrat_caviarde.pdf")
+            attendre(s, 20) { cle.exists() && cle.length() > 0 }
+            assertFalse(cle.readText().contains("empreinte"))
+            // export : la clé est complétée sans rien faire
+            val pdf = File(ctx.cacheDir, "contrat_caviarde.pdf").apply { delete() }
+            s.onActivity { it.vm.exporter(Uri.fromFile(pdf)) }
+            attendre(s, 60) { it.travail == null && pdf.length() > 0 && cle.readText().contains("empreinte") }
             val j = org.json.JSONObject(cle.readText())
             val entree = j.getJSONObject("caviardes").getJSONObject("contrat_caviarde.pdf")
             val attendu = java.security.MessageDigest.getInstance("SHA-256").digest(pdf.readBytes()).joinToString("") { "%02x".format(it) }
