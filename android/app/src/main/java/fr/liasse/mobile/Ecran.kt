@@ -215,7 +215,7 @@ private fun BarreTitre(vm: AppVM, actions: Actions, ouvrirTable: () -> Unit, ouv
         actions = {
             if (doc == null) {
                 IconButton(onClick = ouvrirApparence) { Icon(Icons.Default.Settings, contentDescription = "Apparence") }
-                IconButton(onClick = actions.ouvrir) { Icon(Icons.Default.Add, contentDescription = "Ouvrir un PDF") }
+                IconButton(onClick = actions.ouvrir) { Icon(Icons.Default.Add, contentDescription = "Ouvrir un document") }
                 return@TopAppBar
             }
             IconButton(onClick = { vm.ouvrirRecherche() }) { Icon(Icons.Default.Search, contentDescription = "Rechercher") }
@@ -225,7 +225,7 @@ private fun BarreTitre(vm: AppVM, actions: Actions, ouvrirTable: () -> Unit, ouv
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Plus") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Ouvrir un PDF") }, onClick = { menu = false; actions.ouvrir() })
+                    DropdownMenuItem(text = { Text("Ouvrir un document") }, onClick = { menu = false; actions.ouvrir() })
                     DropdownMenuItem(
                         text = { Text("Enregistrer une copie surlignée") },
                         enabled = vm.surlignages.isNotEmpty(),
@@ -348,7 +348,7 @@ private fun Accueil(vm: AppVM, ouvrir: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(
                 "Lisez, cherchez et surlignez vos PDF, et anonymisez-les : noms, sociétés, adresses, IBAN, numéros… sont " +
-                    "trouvés et masqués partout.\nTout se fait sur le téléphone, sans connexion : vos documents n'en sortent pas.",
+                    "trouvés et masqués partout.\nWord, PowerPoint, Excel, photos… sont convertis en PDF automatiquement.\nTout se fait sur le téléphone, sans connexion : vos documents n'en sortent pas.",
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -356,7 +356,7 @@ private fun Accueil(vm: AppVM, ouvrir: () -> Unit) {
             Button(onClick = ouvrir, contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp)) {
                 Icon(Icons.Default.Add, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Ouvrir un PDF", fontSize = 16.sp)
+                Text("Ouvrir un document", fontSize = 16.sp)
             }
             if (vm.recents.isNotEmpty()) {
                 Spacer(Modifier.height(32.dp))

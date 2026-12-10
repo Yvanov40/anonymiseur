@@ -177,6 +177,59 @@ class LiasseTest {
             Thread.sleep(600)
             capture("7_theme_minuit")
             s.onActivity { it.vm.choisirAmbiance("papier") }
+            // document Word converti puis anonymisé
+            val w = copie("contrat.docx")
+            s.onActivity { it.vm.ouvrir(Uri.fromFile(w)) }
+            attendre(s, 60) { it.document?.nom == "contrat" && it.travail == null && it.lecture == null && it.entrees.isNotEmpty() }
+            Thread.sleep(2500)
+            capture("8_word_converti")
+            s.onActivity { it.vm.choisirMode(Mode.LECTURE) }
+            val ph = copie("photo.jpg")
+            s.onActivity { it.vm.ouvrir(Uri.fromFile(ph)) }
+            attendre(s, 60) { it.document?.nom == "photo" && it.travail == null && it.lecture == null }
+            Thread.sleep(2500)
+            capture("9_photo_convertie")
         }
+    }
+
+    @Test
+    fun conversionsAnonymisees() {
+        val d = detecteur()
+        // Word : texte, tableau, en-tête lus puis masqués à l'export
+        val pdf = File(ctx.cacheDir, "word.pdf")
+        assertEquals(Genre.WORD, Conversion.versPdf(copie("contrat.docx"), "contrat.docx", null, pdf))
+        val doc = DocumentPdf(pdf, "contrat")
+        val pages = doc.lireMots {}
+        val texte = pages.joinToString("\n") { it.texte }
+        assertTrue(texte, texte.contains("Paul VERNET") && texte.contains("Claire FONTANEL") && texte.contains("Cabinet DURAND"))
+        val defs = d.definitions(d.detecter(pages))
+        val valeurs = defs.map { it.valeur }
+        assertTrue(valeurs.toString(), "Paul VERNET" in valeurs && "Claire FONTANEL" in valeurs)
+        assertTrue(valeurs.toString(), defs.any { it.type == "IBAN" } && defs.any { it.type == "EMAIL" })
+        val sortie = File(ctx.cacheDir, "word_caviarde.pdf")
+        sortie.outputStream().use { exporterPdf(doc, pages, d.balayer(pages, defs), defs.associate { x -> x.cle to x.code }, it) }
+        PDDocument.load(sortie).use { p ->
+            val t = PDFTextStripper().getText(p)
+            assertTrue(t, t.contains("Contrat de prestation"))
+            assertFalse(t, t.contains("VERNET", ignoreCase = true))
+            assertFalse(t, t.contains("FONTANEL", ignoreCase = true))
+            assertFalse(t, t.contains("FR76"))
+        }
+        doc.fermer()
+
+        // photo : convertie en page image, lue par OCR
+        val img = File(ctx.cacheDir, "photo.pdf")
+        assertEquals(Genre.IMAGE, Conversion.versPdf(copie("photo.jpg"), "photo.jpg", "image/jpeg", img))
+        val photo = DocumentPdf(img, "photo")
+        val lu = photo.lireMots {}[0].texte
+        assertTrue(lu, lu.contains("FONTANEL"))
+        val types = d.detecter(photo.lireMots {}).map { it.type }
+        assertTrue(types.toString(), "PERSONNE" in types && "TELEPHONE" in types)
+        photo.fermer()
+
+        // ancien format : message clair
+        val vieux = File(ctx.cacheDir, "vieux.doc").apply { writeBytes(byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0, 0, 0, 0)) }
+        val e = runCatching { Conversion.versPdf(vieux, "vieux.doc", null, File(ctx.cacheDir, "v.pdf")) }.exceptionOrNull()
+        assertTrue(e.toString(), e is FormatNonPrisEnCharge)
     }
 }

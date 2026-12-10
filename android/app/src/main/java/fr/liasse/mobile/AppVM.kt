@@ -127,17 +127,24 @@ class AppVM(app: Application) : AndroidViewModel(app) {
                     ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                         if (c.moveToFirst()) c.getString(0)?.let { nom = it }
                     }
-                    nom = nom.removeSuffix(".pdf").removeSuffix(".PDF")
                     // copie privée : le PDF reste lisible même si l'application d'origine retire l'accès
                     val dossier = File(ctx.cacheDir, "documents").apply { mkdirs() }
                     dossier.listFiles()?.forEach { it.delete() }
+                    val brut = File(dossier, "source")
+                    ctx.contentResolver.openInputStream(uri)!!.use { e -> brut.outputStream().use { e.copyTo(it) } }
                     val copie = File(dossier, "${System.currentTimeMillis()}.pdf")
-                    ctx.contentResolver.openInputStream(uri)!!.use { e -> copie.outputStream().use { e.copyTo(it) } }
-                    DocumentPdf(copie, nom)
+                    // Word, PowerPoint, Excel, images… : converti en PDF automatiquement
+                    val genre = try {
+                        Conversion.versPdf(brut, nom, ctx.contentResolver.getType(uri), copie)
+                    } finally {
+                        brut.delete()
+                    }
+                    if (genre != Genre.PDF || nom.lowercase().endsWith(".pdf")) nom = nom.substringBeforeLast('.').ifBlank { nom }
+                    DocumentPdf(copie, nom) to genre
                 }
             }
             travail = null
-            res.onSuccess { d ->
+            res.onSuccess { (d, genre) ->
                 tacheLecture?.cancel()
                 document?.fermer()
                 document = d
@@ -155,14 +162,20 @@ class AppVM(app: Application) : AndroidViewModel(app) {
                 if (uri.scheme == "content") {
                     recents = reglages.noterRecent(Recent(uri.toString(), d.nom, System.currentTimeMillis(), d.nbPages))
                 }
+                if (genre != Genre.PDF) {
+                    message = if (genre == Genre.IMAGE) "Image convertie en PDF : le texte est lu par reconnaissance (OCR)."
+                    else "Document ${genre.libelle} converti en PDF (mise en page simplifiée, images omises)."
+                }
                 lireTexte(d)
                 if (mode == Mode.ANONYMISER) analyser()
             }.onFailure {
-                if (recents.any { r -> r.uri == uri.toString() }) {
+                if (it is FormatNonPrisEnCharge) {
+                    message = it.message
+                } else if (recents.any { r -> r.uri == uri.toString() }) {
                     recents = reglages.retirerRecent(uri.toString())
                     message = "Ce document n'est plus accessible (déplacé ou supprimé) : retiré des récents."
                 } else {
-                    message = "Ce fichier ne peut pas être ouvert (PDF abîmé ou protégé par un mot de passe)."
+                    message = "Ce fichier ne peut pas être ouvert (fichier abîmé ou protégé par un mot de passe)."
                 }
             }
         }

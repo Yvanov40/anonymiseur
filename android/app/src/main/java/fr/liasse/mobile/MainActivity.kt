@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                 Appli(
                     vm,
                     Actions(
-                        ouvrir = { ouvrir.launch(arrayOf("application/pdf")) },
+                        ouvrir = { ouvrir.launch(TYPES_ACCEPTES) },
                         exporter = { exporter.launch(vm.nomExport) },
                         partager = { vm.partager() },
                         enregistrerCopie = { copie.launch("${vm.document?.nom ?: "document"}_surligne.pdf") },
@@ -100,3 +100,16 @@ class MainActivity : ComponentActivity() {
         uri?.let { vm.ouvrir(it) }
     }
 }
+
+/** Documents proposés à l'ouverture : PDF et formats convertis automatiquement. */
+val TYPES_ACCEPTES = arrayOf(
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+    "application/rtf", "text/rtf", "text/*", "image/*",
+)
