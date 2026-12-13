@@ -1242,7 +1242,11 @@ def autotest(args):
                         return lp._touche_bloc(o)
 
                     def famille(nom):
-                        return "".join(ch for ch in nom.split("+", 1)[-1].lower() if ch.isalpha())[:6]
+                        # « Arial Regular » et « ArialMT » (nom PostScript) : même police
+                        nom = "".join(ch for ch in nom.split("+", 1)[-1].lower() if ch.isalpha())
+                        for fin in ("regular", "roman", "book", "psmt", "mt"):
+                            nom = nom.removesuffix(fin)
+                        return nom
 
                     bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 3)
                     police0 = bloc.lignes[0][0].police
