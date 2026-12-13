@@ -555,6 +555,73 @@ class DocumentPDF:
         standard = police_standard(famille, ligne.flags, gras, italique)
         return standard, None, "police standard la plus proche (la police d’origine n’est pas disponible)"
 
+    def police_reconstruite(self, ligne):
+        """Police intégrée au PDF rendue réutilisable telle quelle : les polices réduites aux lettres du document
+        (Word, LibreOffice…) n'ont souvent plus de table « lettre -> dessin » ; on la refait d'après le texte de
+        ces pages. Renvoie (nom, données) ou None (police non TrueType, fontTools absent…)."""
+        cache = self.__dict__.setdefault("_reconstruites", {})
+        nom_court = ligne.police.split("+", 1)[-1]
+        for xref, ext, _type, basefont, _nom, _enc in self.doc[ligne.page].get_fonts(full=False):
+            if basefont.split("+", 1)[-1] != nom_court or ext != "ttf":
+                continue
+            if xref not in cache:
+                cache[xref] = self._reconstruire_police(xref, ligne.police)
+            if cache[xref] is not None:
+                return cache[xref]
+        return None
+
+    def _reconstruire_police(self, xref, police):
+        import io
+        try:
+            from fontTools.ttLib import TTFont, newTable
+            from fontTools.ttLib.tables._c_m_a_p import cmap_format_4, cmap_format_12
+            _n, _e, _t, tampon = self.doc.extract_font(xref)
+            if not tampon:
+                return None
+            # lettre -> n° de dessin, lu dans le texte des pages qui utilisent cette police
+            table, vues = {}, 0
+            for page in self.doc:
+                if not any(f[0] == xref for f in page.get_fonts(full=False)):
+                    continue
+                vues += 1
+                for span in page.get_texttrace():
+                    if span.get("font") != police.split("+", 1)[-1] and span.get("font") != police:
+                        continue
+                    for ucs, gid, *_ in span["chars"]:
+                        if ucs > 31 and gid >= 0:
+                            table.setdefault(ucs, gid)
+                if vues >= 40:
+                    break
+            if not table:
+                return None
+            f = TTFont(io.BytesIO(tampon))
+            ordre = f.getGlyphOrder()
+            lettres = {u: ordre[g] for u, g in table.items() if g < len(ordre)}
+            if "space" in ordre and 32 not in lettres:
+                lettres[32] = "space"
+            t4 = cmap_format_4(4)
+            t4.platformID, t4.platEncID, t4.language = 3, 1, 0
+            t4.cmap = {u: g for u, g in lettres.items() if u <= 0xFFFF}
+            tables = [t4]
+            if any(u > 0xFFFF for u in lettres):
+                t12 = cmap_format_12(12)
+                t12.platformID, t12.platEncID, t12.language = 3, 10, 0
+                t12.cmap = dict(lettres)
+                tables.append(t12)
+            cmap = newTable("cmap")
+            cmap.tableVersion = 0
+            cmap.tables = tables
+            f["cmap"] = cmap
+            sortie = io.BytesIO()
+            f.save(sortie)
+            donnees = sortie.getvalue()
+            essai = pymupdf.Font(fontbuffer=donnees)
+            if not essai.has_glyph(next(iter(t4.cmap))):
+                return None
+            return f"R{xref}", donnees
+        except Exception:  # noqa: BLE001 — police illisible : la police de l'ordinateur prendra le relais
+            return None
+
     def remplacer(self, ligne, nouveau):
         """Remplace le texte d'une Ligne. Renvoie l'explication de la police utilisée."""
         if ligne.scan:
@@ -640,6 +707,22 @@ class DocumentPDF:
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                                   text=pymupdf.PDF_REDACT_TEXT_REMOVE)
         return self.remplacer(premier, milieu)
+
+    def ecrire_bloc(self, edition):
+        """Bloc modifié comme une zone de texte (bloc_texte.BlocTexte) : le texte d'origine quitte la page (images et
+        dessins gardés), puis le nouveau est écrit, à la place et dans la largeur du cadre. Renvoie l'explication."""
+        bloc = edition.bloc
+        page = self.doc[bloc.page]
+        for ligne in bloc.lignes:
+            for m in ligne:
+                page.add_redact_annot(pymupdf.Rect(m.rect) + (0.2, 0.5, -0.2, -0.5))
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                              text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        edition.ecrire(page)
+        self._lignes.pop(bloc.page, None)
+        self.__dict__.get("_mots", {}).pop(bloc.page, None)
+        self.modifie = True
+        return edition.explication()
 
     def deplacer_bloc(self, bloc, dx, dy):
         """Déplace un bloc de texte de (dx, dy) points sur sa page. Page numérique : le texte garde sa police
@@ -1489,7 +1572,7 @@ class DocumentPDF:
 
 # ------------------------------------------------------------------ annuler : un état gardé avant chaque modification
 
-MODIFICATIONS = ("remplacer", "remplacer_bloc", "deplacer_bloc", "pivoter", "supprimer_page", "deplacer_page", "ajouter_pdf", "copier_page_de",
+MODIFICATIONS = ("remplacer", "remplacer_bloc", "ecrire_bloc", "deplacer_bloc", "pivoter", "supprimer_page", "deplacer_page", "ajouter_pdf", "copier_page_de",
                  "page_blanche", "fractionner", "inserer_espace", "ajouter_champ", "changer_valeur", "modifier_champ",
                  "supprimer_champ", "ajouter_note", "surligner", "texte_libre", "modifier_annotation",
                  "supprimer_annotation", "rendre_cherchable", "marquer_texte", "marquer_selection", "ajouter_dessin", "ajouter_forme",

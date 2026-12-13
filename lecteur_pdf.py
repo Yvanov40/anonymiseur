@@ -353,6 +353,7 @@ class LecteurPDF(tk.Frame):
         defil_h.pack(side="bottom", fill="x")
         self.toile.pack(side="left", fill="both", expand=True)
         self.toile.bind("<Configure>", lambda e: self.after_idle(self.mise_en_page))
+        self.toile.bind_class("EditionBloc", "<KeyPress>", self._touche_bloc)
         self.toile.bind("<Motion>", self.mouvement)
         self.toile.bind("<ButtonPress-1>", self.clic)
         self.toile.bind("<B1-Motion>", self.glisser_page)
@@ -2668,6 +2669,15 @@ class LecteurPDF(tk.Frame):
             return
         if self.geste:
             return
+        if self._sur_place is not None and self._sur_place.get("genre") == "bloc":
+            ou = self._sous_cadre_bloc(self.toile.canvasx(e.x), self.toile.canvasy(e.y))
+            curseur = self.CURSEURS_POIGNEES.get(ou, "")
+            if self.toile.cget("cursor") != curseur:
+                try:
+                    self.toile.configure(cursor=curseur)
+                except tk.TclError:
+                    self.toile.configure(cursor="")
+            return
         bord = self.bord_du_cadre(self.toile.canvasx(e.x), self.toile.canvasy(e.y))
         curseur = {"coin": CURSEUR_COIN, "bord": "sb_h_double_arrow"}.get(bord, "")
         if self.toile.cget("cursor") != curseur:
@@ -2691,10 +2701,20 @@ class LecteurPDF(tk.Frame):
         self.geste = None
         if self.outil == "texte" and self.pdf is not None:
             cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
-            if self.bord_du_cadre(cx, cy):  # bord du cadre pointillé : on l'étire (le texte suit)
+            sp = self._sur_place
+            if sp is not None and sp.get("genre") == "bloc":
+                if self._clic_bloc(cx, cy, e):
+                    return
+            elif self.bord_du_cadre(cx, cy):  # bord du cadre pointillé : on l'étire (le texte suit)
+                bord = self.bord_du_cadre(cx, cy)
                 _cadre, bloc = self._cadre_actif()
                 if bloc is not None:
                     self.editer_sur_place(bloc)
+                sp = self._sur_place
+                if sp is not None and sp.get("genre") == "bloc":
+                    sp["edition"].memoriser()
+                    self.geste = {"genre": "etirer_bloc", "bord": "bd" if bord == "coin" else "d"}  # bord saisi : pas d'écart
+                    return
                 if self._sur_place is not None:
                     self._refondre_sur_place()
                     self.geste = {"genre": "largeur", "x": cx, "y": cy}
@@ -2757,8 +2777,17 @@ class LecteurPDF(tk.Frame):
             self.menu_fractionner(point, e)
 
     def double_clic(self, e):
-        """Outil Lire : double-clic = sélectionner le mot."""
+        """Outil Lire : double-clic = sélectionner le mot (aussi dans une zone de texte en cours de modification)."""
         self.geste = None
+        sp = self._sur_place
+        if sp is not None and sp.get("genre") == "bloc":
+            cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
+            if self._sous_cadre_bloc(cx, cy) == "dedans":
+                ed = sp["edition"]
+                i = ed.indice_sous(*self.vers_page(sp["bloc"].page, cx, cy))
+                ed.ancre, ed.curseur = ed.mot_autour(i)
+                self._placer_bloc()
+            return
         point = self.point_page(e.x, e.y) if self.pdf is not None and self.outil == "lire" else None
         if point is None:
             return
@@ -2798,6 +2827,8 @@ class LecteurPDF(tk.Frame):
         cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         c = self.toile
         genre = g["genre"]
+        if genre in ("etirer_bloc", "bouger_bloc", "selection_bloc"):
+            return self._glisser_bloc(g, cx, cy)
         if genre == "largeur":
             sp = self._sur_place
             if sp is not None and sp.get("cadre"):
@@ -2871,6 +2902,9 @@ class LecteurPDF(tk.Frame):
             return
         cx, cy = self.toile.canvasx(e.x), self.toile.canvasy(e.y)
         genre = g["genre"]
+        if genre in ("etirer_bloc", "bouger_bloc", "selection_bloc"):
+            self.toile.focus_set()
+            return
         if genre == "largeur":
             if self._sur_place is not None:
                 self._sur_place["champ"].focus_set()
@@ -3470,9 +3504,24 @@ class LecteurPDF(tk.Frame):
         self._apercu_etat = etat  # pour l'autotest
 
     def editer_sur_place(self, bloc, point=None):
-        """Clic sur un bloc (outil « Modifier le texte ») : un champ posé sur le texte, à sa taille ; on écrit
-        directement dans la page. Clic à côté ou Ctrl+Entrée : appliqué ; Échap : rien ne change."""
+        """Clic sur un bloc (outil « Modifier le texte ») : il devient une zone de texte comme dans PowerPoint —
+        même police, même place ; ce qu'on tape s'affiche tel qu'il sera écrit ; le cadre se déplace par son bord
+        et s'étire par ses poignées. Page scannée : champ posé sur le texte (lettres recopiées du scan)."""
         self.valider_sur_place()
+        page = self.pdf.doc[bloc.page]
+        if not bloc.scan and not page.rotation:
+            try:
+                import bloc_texte
+                edition = bloc_texte.BlocTexte(self.pdf, bloc)
+            except Exception:  # noqa: BLE001 — bloc illisible : le champ simple prend le relais
+                edition = None
+            if edition is not None:
+                return self._editer_bloc(bloc, edition, point)
+        self._editer_champ(bloc, point)
+
+    def _editer_champ(self, bloc, point=None):
+        """Page scannée : un champ posé sur le texte, à sa taille ; on écrit directement dans la page. Clic à côté
+        ou Ctrl+Entrée : appliqué ; Échap : rien ne change."""
         papier, encre = ("#000000", "#eeeeee") if self.nuit.get() else ("#ffffff", "#111111")
         champ = tk.Text(self.toile, bg=papier, fg=encre, relief="flat", bd=0, wrap="none", undo=True,
                         insertbackground=self.th.accent, insertwidth=2, highlightthickness=0, padx=2, pady=0,
@@ -3537,6 +3586,8 @@ class LecteurPDF(tk.Frame):
         sp = self._sur_place
         if sp is None:
             return
+        if sp.get("genre") == "bloc":
+            return self._placer_bloc()
         b, champ = sp["bloc"], sp["champ"]
         if sp["document"] is not self.pdf or b.page >= len(self.positions):
             return self.annuler_sur_place()
@@ -3616,6 +3667,8 @@ class LecteurPDF(tk.Frame):
         sp, self._sur_place = self._sur_place, None
         if sp is None:
             return
+        if sp.get("genre") == "bloc":
+            return self._valider_bloc(sp)
         b = sp["bloc"]
         nouveau = sp["champ"].get("1.0", "end-1c")
         if sp["largeur"]:  # cadre redimensionné : les lignes affichées deviennent les lignes du bloc
@@ -3650,12 +3703,291 @@ class LecteurPDF(tk.Frame):
         sp, self._sur_place = self._sur_place, None
         if sp is None:
             return
+        if sp.get("genre") == "bloc":
+            self._quitter_bloc(sp)
+            self.statut("Modification abandonnée.")
+            return
         try:
             sp["champ"].destroy()
         except tk.TclError:
             pass
         self.toile.delete("sur_place")
         self.statut("Modification abandonnée.")
+
+    # ------------------------------------------------------------ zone de texte (page numérique)
+
+    POIGNEES = ("hg", "h", "hd", "d", "bd", "b", "bg", "g")
+
+    def _editer_bloc(self, bloc, edition, point=None):
+        self._sur_place = sp = {"genre": "bloc", "bloc": bloc, "edition": edition, "document": self.pdf,
+                                "fonds": {}, "cadre": None, "visible": True, "minuterie": None}
+        tags = self.toile.bindtags()
+        if "EditionBloc" not in tags:
+            self.toile.bindtags(("EditionBloc",) + tags)
+        self.toile.delete("survol")
+        self.survol = None
+        if bloc.page < len(self.positions):  # le bloc entier à l'écran
+            y0, _, _, e = self.positions[bloc.page]
+            haut, bas = self.toile.canvasy(0), self.toile.canvasy(self.toile.winfo_height())
+            if y0 + bloc.rect.y0 * e < haut + px(10) or y0 + bloc.rect.y1 * e > bas - px(30):
+                self.montrer(bloc.page, bloc.rect.y0)
+                point = None
+        if point is not None:
+            edition.aller(edition.indice_sous(*self.vers_page(bloc.page, *point)))
+        self.toile.focus_set()
+        self._placer_bloc()
+        self._clignoter(sp)
+        self.statut(f"Écrivez directement : le texte garde la police du PDF. Glissez le bord du cadre pour le "
+                    f"déplacer, ses poignées pour l’agrandir ; clic à côté ou {CMD}Entrée pour valider, Échap pour "
+                    f"annuler.")
+
+    def _fond_bloc(self, sp, e):
+        """Page sans le texte d'origine du bloc (images, traits, autres textes gardés), à l'échelle e."""
+        import pymupdf
+        from PIL import Image
+        cle = round(e, 3)
+        if cle not in sp["fonds"]:
+            b = sp["bloc"]
+            copie = pymupdf.open()
+            copie.insert_pdf(self.pdf.doc, from_page=b.page, to_page=b.page)
+            p = copie[0]
+            for ligne in b.lignes:
+                for m in ligne:
+                    p.add_redact_annot(pymupdf.Rect(m.rect) + (0.2, 0.5, -0.2, -0.5))
+            p.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            pix = p.get_pixmap(matrix=pymupdf.Matrix(e, e), alpha=False)
+            sp["fonds"] = {cle: Image.frombytes("RGB", (pix.width, pix.height), pix.samples)}
+            copie.close()
+        return sp["fonds"][cle]
+
+    def _placer_bloc(self):
+        """Dessine la zone de texte telle qu'elle sera écrite : fond de la page, texte dans la police du PDF,
+        sélection, curseur, cadre et poignées."""
+        import pymupdf
+        from PIL import Image
+        sp = self._sur_place
+        ed, b = sp["edition"], sp["bloc"]
+        if sp["document"] is not self.pdf or b.page >= len(self.positions):
+            return self.annuler_sur_place()
+        y0, _, x0, e = self.positions[b.page]
+        page_rect = self.pdf.doc[b.page].rect
+        g, h, d, bas = ed.cadre()
+        zone = (pymupdf.Rect(b.rect) | pymupdf.Rect(g, h, d, bas)) + (-4, -4, 4, 4)
+        zone &= page_rect
+        c = self.toile
+        c.delete("sur_place")
+        if not zone.is_empty:
+            fond = self._fond_bloc(sp, e)
+            texte = ed.apercu(e, zone)
+            gx, hy = int(zone.x0 * e), int(zone.y0 * e)
+            morceau = fond.crop((gx, hy, gx + texte.width, hy + texte.height)).convert("RGBA")
+            if morceau.size != texte.size:
+                texte = texte.resize(morceau.size)
+            morceau.alpha_composite(texte)
+            image = morceau.convert("RGB")
+            if self.nuit.get():
+                image = negatif_couleurs(image)
+            rects = ed.rectangles_selection()
+            if rects:
+                accent = Image.new("RGB", image.size, theme.melange("#ffffff", self.th.accent, 0.5))
+                masque = Image.new("L", image.size, 0)
+                from PIL import ImageDraw
+                dessin = ImageDraw.Draw(masque)
+                for r in rects:
+                    dessin.rectangle((r[0] * e - gx, r[1] * e - hy, r[2] * e - gx, r[3] * e - hy), fill=110)
+                image = Image.composite(accent, image, masque)
+            sp["photo"] = theme.photo(image)
+            c.create_image(x0 + gx, y0 + hy, image=sp["photo"], anchor="nw", tags="sur_place")
+        sp["cadre"] = (x0 + g * e - 4, y0 + h * e - 4, x0 + d * e + 4, y0 + bas * e + 4)
+        G, H, D, B = sp["cadre"]
+        c.create_rectangle(G, H, D, B, outline=self.th.accent, width=1, dash=(4, 2), tags="sur_place")
+        t = px(4)
+        for (px_, py_) in self._points_poignees(sp["cadre"]).values():
+            c.create_rectangle(px_ - t, py_ - t, px_ + t, py_ + t, fill="#ffffff", outline=self.th.accent, width=1.5,
+                               tags="sur_place")
+        cx, ch, cb = ed.position(ed.curseur)
+        c.create_line(x0 + cx * e, y0 + ch * e, x0 + cx * e, y0 + cb * e, width=max(1, round(e * 0.9)),
+                      fill="#eeeeee" if self.nuit.get() else "#111111", tags=("sur_place", "curseur_bloc"),
+                      state="normal" if sp["visible"] else "hidden")
+
+    def _points_poignees(self, cadre):
+        G, H, D, B = cadre
+        mx, my = (G + D) / 2, (H + B) / 2
+        return {"hg": (G, H), "h": (mx, H), "hd": (D, H), "d": (D, my), "bd": (D, B), "b": (mx, B), "bg": (G, B),
+                "g": (G, my)}
+
+    def _sous_cadre_bloc(self, cx, cy):
+        """Poignée (« hg », « d »…), « bord » (déplacer), « dedans » (écrire) ou None (à côté)."""
+        sp = self._sur_place
+        if sp is None or sp.get("genre") != "bloc" or not sp.get("cadre"):
+            return None
+        marge = px(6)
+        for nom, (x, y) in self._points_poignees(sp["cadre"]).items():
+            if abs(cx - x) <= marge and abs(cy - y) <= marge:
+                return nom
+        G, H, D, B = sp["cadre"]
+        if G - marge <= cx <= D + marge and H - marge <= cy <= B + marge:
+            if cx < G + marge / 2 or cx > D - marge / 2 or cy < H + marge / 2 or cy > B - marge / 2:
+                return "bord"
+            return "dedans"
+        return None
+
+    CURSEURS_POIGNEES = {"hg": "top_left_corner", "hd": "top_right_corner", "bg": "bottom_left_corner",
+                         "bd": "bottom_right_corner", "h": "sb_v_double_arrow", "b": "sb_v_double_arrow",
+                         "g": "sb_h_double_arrow", "d": "sb_h_double_arrow", "bord": "fleur", "dedans": "xterm"}
+    if sys.platform == "win32":
+        CURSEURS_POIGNEES.update({"hg": "size_nw_se", "bd": "size_nw_se", "hd": "size_ne_sw", "bg": "size_ne_sw"})
+
+    def _clic_bloc(self, cx, cy, e):
+        """Clic pendant la modification d'une zone de texte. Renvoie False si le clic est à côté (validation)."""
+        sp = self._sur_place
+        ed = sp["edition"]
+        ou = self._sous_cadre_bloc(cx, cy)
+        if ou is None:
+            return False
+        if ou in self.POIGNEES:
+            ed.memoriser()
+            # écart entre le point saisi et le bord réel : le cadre ne saute pas de sa marge au premier mouvement
+            x0, y0 = ed.x0, ed.y0
+            x1 = ed.x0 + ed.largeur
+            y1 = ed.cadre()[3]
+            bx = x0 if "g" in ou else x1
+            by = y0 if "h" in ou else y1
+            vx, vy = self.vers_page(sp["bloc"].page, cx, cy)
+            self.geste = {"genre": "etirer_bloc", "bord": ou, "ecart": (bx - vx, by - vy)}
+        elif ou == "bord":
+            ed.memoriser()
+            self.geste = {"genre": "bouger_bloc", "x": cx, "y": cy, "depart": (ed.x0, ed.y0)}
+        else:
+            ed.aller(ed.indice_sous(*self.vers_page(sp["bloc"].page, cx, cy)), etendre=bool(e.state & 0x0001))
+            self.geste = {"genre": "selection_bloc"}
+            sp["visible"] = True
+            self._placer_bloc()
+        self.toile.focus_set()
+        return True
+
+    def _glisser_bloc(self, g, cx, cy):
+        sp = self._sur_place
+        if sp is None or sp.get("genre") != "bloc":
+            return
+        ed, n = sp["edition"], sp["bloc"].page
+        e = self.positions[n][3]
+        if g["genre"] == "etirer_bloc":
+            vx, vy = self.vers_page(n, cx, cy)
+            dx, dy = g.get("ecart", (0.0, 0.0))
+            ed.etirer(g["bord"], vx + dx, vy + dy)
+        elif g["genre"] == "bouger_bloc":
+            ed.x0 = g["depart"][0] + (cx - g["x"]) / e
+            ed.y0 = g["depart"][1] + (cy - g["y"]) / e
+        else:
+            ed.aller(ed.indice_sous(*self.vers_page(n, cx, cy)), etendre=True)
+        self._placer_bloc()
+
+    def _clignoter(self, sp):
+        if self._sur_place is not sp:
+            return
+        sp["visible"] = not sp["visible"]
+        try:
+            self.toile.itemconfigure("curseur_bloc", state="normal" if sp["visible"] else "hidden")
+            sp["minuterie"] = self.after(530, lambda: self._clignoter(sp))
+        except tk.TclError:
+            pass
+
+    def _touche_bloc(self, e):
+        """Clavier pendant la modification d'une zone de texte (comme dans un traitement de texte)."""
+        sp = self._sur_place
+        if sp is None or sp.get("genre") != "bloc":
+            return None
+        ed = sp["edition"]
+        ks = e.keysym
+        maj = bool(e.state & 0x0001)
+        ctrl = bool(e.state & 0x0004) or (MAC and bool(e.state & 0x0008))
+        altgr = sys.platform == "win32" and bool(e.state & 0x0004) and bool(e.state & 0x20000)
+        mod = ctrl and not altgr
+        sel = ed.selection()
+        if ks == "Escape":
+            self.annuler_sur_place()
+            return "break"
+        if ks in ("Return", "KP_Enter"):
+            if mod:
+                self.valider_sur_place()
+                return "break"
+            ed.inserer("\n")
+        elif ks == "BackSpace":
+            ed.effacer(False, mot=mod)
+        elif ks == "Delete":
+            ed.effacer(True, mot=mod)
+        elif ks in ("Left", "Right"):
+            sens = -1 if ks == "Left" else 1
+            if sel and not maj:
+                ed.aller(sel[0] if sens < 0 else sel[1])
+            else:
+                ed.aller(ed.limite_mot(ed.curseur, sens) if mod else ed.curseur + sens, maj)
+        elif ks in ("Up", "Down"):
+            ed.aller_ligne(-1 if ks == "Up" else 1, maj)
+        elif ks in ("Home", "End"):
+            if mod:
+                ed.aller(0 if ks == "Home" else len(ed.lettres), maj)
+            else:
+                ed.debut_fin_ligne(ks == "End", maj)
+        elif mod and ks.lower() in ("a", "c", "x", "v", "z", "y"):
+            k = ks.lower()
+            if k == "a":
+                ed.ancre, ed.curseur = 0, len(ed.lettres)
+            elif k in ("c", "x") and sel:
+                self.clipboard_clear()
+                self.clipboard_append("".join(c for c, _s in ed.lettres[sel[0]:sel[1]]))
+                if k == "x":
+                    ed.memoriser()
+                    ed.effacer_selection()
+            elif k == "v":
+                try:
+                    colle = self.clipboard_get()
+                except tk.TclError:
+                    colle = ""
+                if colle:
+                    ed.inserer(colle)
+            elif k == "z":
+                ed.retablir() if maj else ed.annuler()
+            elif k == "y":
+                ed.retablir()
+        elif e.char and len(e.char) == 1 and ord(e.char) >= 32 and ord(e.char) != 127 and not mod:
+            ed.inserer(e.char)
+        elif mod or ks.startswith("F") and ks[1:].isdigit():
+            # autre raccourci (enregistrer, imprimer…) : le texte tapé est d'abord appliqué
+            self.valider_sur_place()
+            return None
+        else:
+            return "break"
+        sp["visible"] = True
+        self._placer_bloc()
+        return "break"
+
+    def _quitter_bloc(self, sp):
+        if sp.get("minuterie"):
+            try:
+                self.after_cancel(sp["minuterie"])
+            except tk.TclError:
+                pass
+        tags = self.toile.bindtags()
+        if "EditionBloc" in tags:
+            self.toile.bindtags(tuple(t for t in tags if t != "EditionBloc"))
+        self.toile.delete("sur_place")
+
+    def _valider_bloc(self, sp):
+        self._quitter_bloc(sp)
+        ed, b = sp["edition"], sp["bloc"]
+        if not ed.change or sp["document"] is not self.pdf:
+            self.statut("Texte inchangé.")
+            return
+        try:
+            explication = self.pdf.ecrire_bloc(ed)
+        except Exception as erreur:  # noqa: BLE001
+            messagebox.showerror("Lecteur PDF", f"Modification impossible : {erreur}", parent=self)
+            self.dessiner()
+            return
+        self.apres_modification(page=b.page, message=f"✓ Texte modifié — {explication} ({CMD}Z pour annuler)")
 
     def modifier_bloc(self, bloc):
         """Clic sur un bloc : une ligne d'un seul morceau garde la fenêtre avec aperçu ; sinon tout le bloc."""

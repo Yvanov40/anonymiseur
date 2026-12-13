@@ -1222,64 +1222,107 @@ def autotest(args):
                     lp.activer(lp.documents[0])
                     if not (len(lp.documents) == 2 and len(lp.documents[1]) == 3):
                         raise AssertionError(f"arborescence : {[len(d) for d in lp.documents]} pages")
-                    # modification directe dans la page : un champ posé sur le bloc, validé d'un clic à côté
+                    # zone de texte « comme PowerPoint » : on écrit dans la page, dans la police du PDF ; le cadre
+                    # se déplace par son bord et s'étire par ses poignées ; clic à côté = appliqué
                     lp.choisir_outil("texte")
-                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 3)
-                    lp.editer_sur_place(bloc)
-                    champ = lp._sur_place["champ"]
-                    mot = bloc.texte.split()[1]
-                    champ.delete("1.0", "end")
-                    champ.insert("1.0", bloc.texte.replace(mot, mot + "XQ", 1))
-                    lp.placer_sur_place()
-                    lp.valider_sur_place()
-                    if lp._sur_place is not None or not any(mot + "XQ" in b.texte for b in lp.pdf.blocs(0)):
-                        raise AssertionError("modification directe du bloc non appliquée")
-                    lp.annuler()
-                    # cadre rétréci par sa languette : le texte revient à la ligne, les lignes affichées sont gardées
-                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 6)
-                    lp.editer_sur_place(bloc)
-                    sp = lp._sur_place
-                    sp["largeur"] = (bloc.rect.x1 - bloc.rect.x0) * 0.55
-                    lp.placer_sur_place()
-                    lignes = lp._lignes_sur_place()
-                    lp.valider_sur_place()
-                    nouveau = next((b for b in lp.pdf.blocs(0) if b.texte.split()[:3] == bloc.texte.split()[:3]),
-                                   None)
-                    if len(lignes) <= len(bloc.texte.split("\n")) or nouveau is None \
-                            or not " ".join(nouveau.texte.split()).startswith(" ".join(bloc.texte.split())) \
-                            or nouveau.texte.count("\n") < len(lignes) - 1:
-                        raise AssertionError(f"cadre redimensionné : {lignes} -> "
-                                             f"{nouveau.texte if nouveau else None!r}")
-                    lp.annuler()
-                    # sans case : le cadre pointillé du survol, tiré par son coin, rétrécit le bloc (le texte suit)
-                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 6)
-                    lp.montrer(bloc.page, bloc.rect.y0)
-                    lp.update_idletasks()
-                    lp.survol = bloc
 
                     class _Ev:
                         state = 0
+                        char = ""
+                        keysym = ""
 
-                    def ev(cx, cy):
+                    def ev(cx, cy, state=0):
                         o = _Ev()
-                        o.x, o.y = cx - lp.toile.canvasx(0), cy - lp.toile.canvasy(0)
+                        o.x, o.y, o.state = cx - lp.toile.canvasx(0), cy - lp.toile.canvasy(0), state
                         return o
-                    cadre, _b = lp._cadre_actif()
-                    lp.clic(ev(cadre[2], cadre[3]))
-                    if not lp.geste or lp.geste["genre"] != "largeur" or lp._sur_place is None \
-                            or int(lp._sur_place["champ"]["highlightthickness"]) != 0:
-                        raise AssertionError(f"coin du cadre : geste {lp.geste}")
-                    cadre = lp._sur_place["cadre"]
-                    vise = cadre[0] + (cadre[2] - cadre[0]) * 0.55
-                    lp.glisser_page(ev(vise, cadre[3]))
-                    lp.relacher_page(ev(vise, cadre[3]))
-                    lignes = lp._lignes_sur_place()
-                    if abs(lp._sur_place["cadre"][2] - vise) > 2 or len(lignes) <= len(bloc.texte.split("\n")):
-                        raise AssertionError(f"cadre tiré : {lp._sur_place['cadre']} vers {vise}, {lignes}")
+
+                    def touche(keysym, char="", state=0):
+                        o = _Ev()
+                        o.keysym, o.char, o.state = keysym, char, state
+                        return lp._touche_bloc(o)
+
+                    def famille(nom):
+                        return "".join(ch for ch in nom.split("+", 1)[-1].lower() if ch.isalpha())[:6]
+
+                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 3)
+                    police0 = bloc.lignes[0][0].police
+                    etapes = len(lp.pdf._annuler)
+                    lp.editer_sur_place(bloc)
+                    sp = lp._sur_place
+                    if sp is None or sp.get("genre") != "bloc" or "photo" not in sp:
+                        raise AssertionError(f"zone de texte non ouverte : {sp and sp.get('genre')}")
+                    ed = sp["edition"]
+                    mot = bloc.texte.split()[1]
+                    ed.aller(ed.texte.index(mot) + len(mot))
+                    for ch in "XQ":
+                        touche(ch, ch)
+                    touche("BackSpace")
+                    touche("Q", "Q")
+                    touche("z", "z", 4)  # Ctrl+Z dans la zone : la dernière lettre part
+                    touche("y", "y", 4)  # Ctrl+Y : elle revient
+                    if mot + "XQ" not in ed.texte:
+                        raise AssertionError(f"frappe dans la zone : {ed.texte!r}")
+                    touche("Return", "\r", 4)  # Ctrl+Entrée : appliqué
+                    modifie = next((b for b in lp.pdf.blocs(0) if mot + "XQ" in b.texte), None)
+                    if lp._sur_place is not None or modifie is None:
+                        raise AssertionError("zone de texte : modification non appliquée")
+                    polices = {m.police for l in modifie.lignes for m in l}
+                    if not all(famille(p) == famille(police0) for p in polices):
+                        raise AssertionError(f"police changée : {police0} -> {polices}")
+                    lp.annuler()
+                    # ouverte puis quittée sans rien changer : le PDF ne bouge pas ; Échap abandonne la saisie
+                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 3)
+                    lp.editer_sur_place(bloc)
                     lp.valider_sur_place()
-                    if not any(b.texte.count("\n") >= len(lignes) - 1 and b.texte.split()[:2] == bloc.texte.split()[:2]
-                               for b in lp.pdf.blocs(0)):
-                        raise AssertionError("cadre tiré : bloc non reformé")
+                    lp.editer_sur_place(bloc)
+                    touche("W", "W")
+                    touche("Escape")
+                    if len(lp.pdf._annuler) != etapes or lp._sur_place is not None:
+                        raise AssertionError("zone de texte : PDF modifié sans changement ou après Échap")
+                    # poignée droite tirée : le paragraphe se réorganise dans le cadre plus étroit
+                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 6)
+                    lp.montrer(bloc.page, bloc.rect.y0)
+                    lp.update_idletasks()
+                    lp.editer_sur_place(bloc)
+                    sp = lp._sur_place
+                    ed = sp["edition"]
+                    avant = len(ed.mise_en_page())
+                    x, y = lp._points_poignees(sp["cadre"])["d"]
+                    lp.clic(ev(x, y))
+                    vise = sp["cadre"][0] + (sp["cadre"][2] - sp["cadre"][0]) * 0.5
+                    lp.glisser_page(ev(vise, y))
+                    lp.relacher_page(ev(vise, y))
+                    apres = len(ed.mise_en_page())
+                    if abs(sp["cadre"][2] - vise) > 3 or apres <= avant:
+                        raise AssertionError(f"poignée droite : cadre {sp['cadre']} vers {vise}, lignes {avant} -> {apres}")
+                    # bord du cadre : la zone se déplace (le texte suit)
+                    G, H, D, B = sp["cadre"]
+                    x0_avant, y0_avant = ed.x0, ed.y0
+                    lp.clic(ev(G + (D - G) * 0.3, H))
+                    lp.glisser_page(ev(G + (D - G) * 0.3 + 40, H + 30))
+                    lp.relacher_page(ev(G + (D - G) * 0.3 + 40, H + 30))
+                    e = lp.positions[bloc.page][3]
+                    if abs((ed.x0 - x0_avant) * e - 40) > 1 or abs((ed.y0 - y0_avant) * e - 30) > 1:
+                        raise AssertionError(f"bord du cadre : déplacement {(ed.x0 - x0_avant) * e, (ed.y0 - y0_avant) * e}")
+                    # poignée gauche : le bord gauche suit, le droit reste
+                    G, H, D, B = sp["cadre"]
+                    x, y = lp._points_poignees(sp["cadre"])["g"]
+                    lp.clic(ev(x, y))
+                    lp.glisser_page(ev(x - 20, y))
+                    lp.relacher_page(ev(x - 20, y))
+                    if abs(sp["cadre"][0] - (G - 20)) > 2 or abs(sp["cadre"][2] - D) > 2:
+                        raise AssertionError(f"poignée gauche : {sp['cadre']} (avant {G, D})")
+                    attendu = "".join(bloc.texte.split())
+                    lp.clic(ev(5, 5))  # clic à côté : appliqué
+                    # mots relus dans la page : premier mot descendu de 30 px, paragraphe sur plusieurs lignes
+                    mots = [m for m in lp.pdf.doc[0].get_text("words")]
+                    premier, dernier = bloc.texte.split()[0], bloc.texte.split()[-1]
+                    y_vise = bloc.lignes[0][0].rect.y0 + 30 / e
+                    tete = [m for m in mots if m[4] == premier and abs(m[1] - y_vise) < 4]
+                    queue = [m for m in mots if m[4] == dernier and tete and m[1] > tete[0][1] + 2]
+                    if lp._sur_place is not None or not tete or not queue:
+                        raise AssertionError(f"zone déplacée et étirée : {tete} {queue} (vise y {y_vise}) ; "
+                                             f"{[(round(m[0]), round(m[1]), m[4]) for m in mots][:25]}")
                     lp.annuler()
                     # surligner : la page est redessinée tout de suite (pas au geste suivant)
                     lp.choisir_outil("surligner")
