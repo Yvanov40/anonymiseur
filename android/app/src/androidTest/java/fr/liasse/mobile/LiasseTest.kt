@@ -377,7 +377,7 @@ class LiasseTest {
         ActivityScenario.launch(MainActivity::class.java).use { s ->
             s.onActivity { it.vm.choisirMode(Mode.ANONYMISER); it.vm.ouvrir(listOf(Uri.fromFile(pdf), Uri.fromFile(pptx), Uri.fromFile(xlsx))) }
             attendre(s, 120) { it.onglets.size == 3 && it.travail == null && it.entrees.any { e -> e.def.valeur == "Paul VERNET" } }
-            capture("plusieurs_documents.png")
+            capture("plusieurs_documents")
             var code = ""
             s.onActivity { a ->
                 val vm = a.vm
