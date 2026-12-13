@@ -170,7 +170,7 @@ fun Appli(vm: AppVM, actions: Actions) {
         snackbarHost = { SnackbarHost(annonces) },
         floatingActionButton = {
             if (doc != null && anonymiser && vm.travail == null && vm.pages.isNotEmpty() && vm.selection == null) {
-                BoutonExporter(actions)
+                BoutonExporter(actions, vm.origine?.second)
             }
         },
     ) { marges ->
@@ -324,19 +324,26 @@ private fun BarreSelection(vm: AppVM) {
 }
 
 @Composable
-private fun BoutonExporter(actions: Actions) {
+private fun BoutonExporter(actions: Actions, origine: Genre?) {
     var menu by remember { mutableStateOf(false) }
     Box {
         ExtendedFloatingActionButton(
             onClick = { menu = true },
             icon = { Icon(Icons.Default.Share, contentDescription = null) },
-            text = { Text("Exporter le PDF") },
+            text = { Text(if (origine == null) "Exporter le PDF" else "Exporter") },
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
         )
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Enregistrer sur le téléphone…") }, onClick = { menu = false; actions.exporter() })
-            DropdownMenuItem(text = { Text("Partager (mail, messagerie…)") }, onClick = { menu = false; actions.partager() })
+            val pdf = if (origine == null) "" else " en PDF"
+            if (origine != null) {
+                // document d'origine Word / Excel / PowerPoint : même format, mise en forme gardée, valeurs -> [P1]…
+                DropdownMenuItem(text = { Text("Enregistrer en ${origine.libelle}…") }, onClick = { menu = false; actions.exporterOffice() })
+                DropdownMenuItem(text = { Text("Partager en ${origine.libelle}") }, onClick = { menu = false; actions.partagerOffice() })
+                HorizontalDivider()
+            }
+            DropdownMenuItem(text = { Text("Enregistrer$pdf sur le téléphone…") }, onClick = { menu = false; actions.exporter() })
+            DropdownMenuItem(text = { Text("Partager$pdf (mail, messagerie…)") }, onClick = { menu = false; actions.partager() })
         }
     }
 }

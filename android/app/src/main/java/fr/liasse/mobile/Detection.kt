@@ -319,7 +319,7 @@ class Detecteur(motsCourants: Collection<String>, villes: Collection<String>) {
     }
 
     /** Motifs qui retrouvent une valeur partout (sans tenir compte des accents, de la casse ni des espaces). */
-    private fun motifs(d: Definition): List<Regex> {
+    fun motifs(d: Definition): List<Regex> {
         val liste = mutableListOf<Regex>()
         if (d.type in TYPES_NUMEROS) {
             val signes = d.valeur.filter { !it.isWhitespace() && it != '.' && it != '-' }
@@ -341,6 +341,10 @@ class Detecteur(motsCourants: Collection<String>, villes: Collection<String>) {
         }
         return liste
     }
+
+    /** Remplacements pour l'export Word / Excel / PowerPoint : valeur -> [code], les plus longues d'abord. */
+    fun remplacements(definitions: List<Definition>): List<Office.Remplacement> =
+        definitions.sortedByDescending { it.valeur.length }.flatMap { d -> motifs(d).map { Office.Remplacement(it, "[${d.code}]") } }
 
     /** Bandes de chaque page : chaque mot est rattaché à une seule ligne de la table (la plus longue d'abord). */
     fun balayer(pages: List<TextePage>, definitions: List<Definition>): Map<Int, List<Bande>> {

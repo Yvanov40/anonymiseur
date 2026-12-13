@@ -222,6 +222,13 @@ class LiasseTest {
             assertFalse(t, t.contains("FR76"))
         }
         doc.fermer()
+        // même document exporté en Word (XML relu et réécrit par l'analyseur d'Android) : codes à la place des valeurs
+        val word = File(ctx.cacheDir, "contrat_anonymise.docx")
+        val n = word.outputStream().use { Office.exporter(copie("contrat.docx"), Genre.WORD, d.remplacements(defs), it) }
+        val tw = Formats.docx(word).blocs.joinToString("\n") { it.texte }
+        val p1 = defs.first { it.valeur == "Paul VERNET" }.code
+        assertTrue("$n : $tw", n >= 4 && tw.contains("[$p1]") && tw.contains("Contrat de prestation"))
+        assertFalse(tw, tw.contains("VERNET", ignoreCase = true) || tw.contains("FONTANEL", ignoreCase = true) || tw.contains("FR76"))
 
         // photo : convertie en page image, lue par OCR
         val img = File(ctx.cacheDir, "photo.pdf")

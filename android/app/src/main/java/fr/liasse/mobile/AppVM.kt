@@ -96,6 +96,9 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     private val exports = mutableMapOf<String, Export>()
     /** Fichier de la clé enregistrée ou reprise : complété tout seul à chaque export. */
     private var cleUri: Uri? = null
+    /** Fichier Word / Excel / PowerPoint d'origine (le document affiché en est la conversion en PDF). */
+    var origine by mutableStateOf<Pair<File, Genre>?>(null)
+        private set
     var aPartager by mutableStateOf<File?>(null)    // fichier prêt : l'écran ouvre « Partager »
 
     private val detecteur by lazy {
@@ -141,16 +144,23 @@ class AppVM(app: Application) : AndroidViewModel(app) {
                     // Word, PowerPoint, Excel, images… : converti en PDF automatiquement
                     val genre = try {
                         Conversion.versPdf(brut, nom, ctx.contentResolver.getType(uri), copie)
-                    } finally {
+                    } catch (e: Throwable) {
                         brut.delete()
+                        throw e
                     }
+                    // Word, Excel, PowerPoint : l'original est gardé pour l'export dans son format
+                    val original = Office.extension(genre)?.let { ext ->
+                        File(dossier, "original.$ext").also { brut.renameTo(it) }
+                    }
+                    brut.delete()
                     if (genre != Genre.PDF || nom.lowercase().endsWith(".pdf")) nom = nom.substringBeforeLast('.').ifBlank { nom }
-                    DocumentPdf(copie, nom) to genre
+                    Triple(DocumentPdf(copie, nom), genre, original)
                 }
             }
             travail = null
-            res.onSuccess { (d, genre) ->
+            res.onSuccess { (d, genre, original) ->
                 tacheLecture?.cancel()
+                origine = original?.let { it to genre }
                 document?.fermer()
                 document = d
                 cleDocument = "${d.nom}|${d.fichier.length()}"
@@ -197,6 +207,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     }
 
     fun fermerDocument() {
+        origine = null
         tacheLecture?.cancel()
         document?.fermer()
         document = null
@@ -556,6 +567,44 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             dossier.listFiles()?.forEach { it.delete() }
             val f = File(dossier, nomExport)
             val res = exporterVers({ f.outputStream() }, nomExport)
+            res.onSuccess { aPartager = f; message = completerCle() }.onFailure { message = "L'export a échoué : ${it.message}" }
+        }
+    }
+
+    val nomExportOffice: String
+        get() = "${document?.nom ?: "document"}_anonymise.${origine?.second?.let { Office.extension(it) } ?: "docx"}"
+
+    /** Word / Excel / PowerPoint anonymisé : chaque valeur masquée devient son code ([P1]…), mise en forme gardée. */
+    private suspend fun exporterOfficeVers(sortie: () -> OutputStream): Result<Int> {
+        val (fichier, genre) = origine ?: return Result.failure(IllegalStateException("pas de document Office"))
+        val defs = entrees.filter { it.masquee }.map { it.def }
+        travail = "Export ${genre.libelle}…"
+        val res = withContext(Dispatchers.IO) {
+            runCatching { sortie().use { Office.exporter(fichier, genre, detecteur.remplacements(defs), it) } }
+        }
+        travail = null
+        return res
+    }
+
+    private fun phraseOffice(n: Int): String {
+        val genre = origine?.second?.libelle ?: "Office"
+        val zonesNote = if (zones.isNotEmpty()) " Les zones tracées à la main ne s'appliquent qu'au PDF." else ""
+        return "$genre anonymisé enregistré ($n remplacement(s) par les codes [P1]…).$zonesNote "
+    }
+
+    fun exporterOffice(uri: Uri) {
+        viewModelScope.launch {
+            val res = exporterOfficeVers { getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!! }
+            message = res.fold({ n -> phraseOffice(n) + completerCle() }, { "L'export a échoué : ${it.message}" })
+        }
+    }
+
+    fun partagerOffice() {
+        viewModelScope.launch {
+            val dossier = File(getApplication<Application>().cacheDir, "partage").apply { mkdirs() }
+            dossier.listFiles()?.forEach { it.delete() }
+            val f = File(dossier, nomExportOffice)
+            val res = exporterOfficeVers { f.outputStream() }
             res.onSuccess { aPartager = f; message = completerCle() }.onFailure { message = "L'export a échoué : ${it.message}" }
         }
     }

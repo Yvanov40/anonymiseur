@@ -23,6 +23,8 @@ class Actions(
     val exporterTable: () -> Unit,
     val exporterCle: () -> Unit,
     val reprendreCle: () -> Unit,
+    val exporterOffice: () -> Unit = {},
+    val partagerOffice: () -> Unit = {},
 )
 
 class MainActivity : ComponentActivity() {
@@ -39,6 +41,13 @@ class MainActivity : ComponentActivity() {
             }
             val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
                 uri?.let { vm.exporter(it) }
+            }
+            // Word / Excel / PowerPoint : type du fichier créé choisi au moment de l'export
+            val office = rememberLauncherForActivityResult(object : ActivityResultContracts.CreateDocument("*/*") {
+                override fun createIntent(context: android.content.Context, input: String) =
+                    super.createIntent(context, input).setType(vm.origine?.second?.let { Office.mime(it) } ?: "application/octet-stream")
+            }) { uri ->
+                uri?.let { vm.exporterOffice(it) }
             }
             val copie = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
                 uri?.let { vm.enregistrerCopie(it) }
@@ -57,11 +66,11 @@ class MainActivity : ComponentActivity() {
                 vm.aPartager = null
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fichiers", f)
                 val envoi = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/pdf"
+                    type = if (f.extension == "pdf") "application/pdf" else vm.origine?.second?.let { Office.mime(it) } ?: "*/*"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(envoi, "Partager le PDF anonymisé"))
+                startActivity(Intent.createChooser(envoi, "Partager le document anonymisé"))
             }
             ThemeLiasse(vm.ambiance, vm.suivreSysteme) {
                 Appli(
@@ -74,6 +83,8 @@ class MainActivity : ComponentActivity() {
                         exporterTable = { table.launch("${vm.document?.nom ?: "document"}_table.csv") },
                         exporterCle = { cle.launch(Cle.NOM) },
                         reprendreCle = { reprendre.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                        exporterOffice = { office.launch(vm.nomExportOffice) },
+                        partagerOffice = { vm.partagerOffice() },
                     ),
                 )
             }
