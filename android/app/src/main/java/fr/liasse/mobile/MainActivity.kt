@@ -25,6 +25,8 @@ class Actions(
     val reprendreCle: () -> Unit,
     val exporterOffice: () -> Unit = {},
     val partagerOffice: () -> Unit = {},
+    val exporterTout: () -> Unit = {},
+    val partagerTout: () -> Unit = {},
 )
 
 class MainActivity : ComponentActivity() {
@@ -36,8 +38,12 @@ class MainActivity : ComponentActivity() {
         PDFBoxResourceLoader.init(applicationContext)
         if (savedInstanceState == null) recevoir(intent)
         setContent {
-            val ouvrir = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                uri?.let { vm.ouvrir(it) }
+            // plusieurs documents d'un coup (appui long sur un fichier pour en choisir d'autres)
+            val ouvrir = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                if (uris.isNotEmpty()) vm.ouvrir(uris)
+            }
+            val dossier = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                uri?.let { vm.exporterTout(it) }
             }
             val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
                 uri?.let { vm.exporter(it) }
@@ -62,15 +68,17 @@ class MainActivity : ComponentActivity() {
                 uri?.let { vm.reprendreCle(it) }
             }
             LaunchedEffect(vm.aPartager) {
-                val f = vm.aPartager ?: return@LaunchedEffect
-                vm.aPartager = null
-                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fichiers", f)
-                val envoi = Intent(Intent.ACTION_SEND).apply {
-                    type = if (f.extension == "pdf") "application/pdf" else vm.origine?.second?.let { Office.mime(it) } ?: "*/*"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(Intent.createChooser(envoi, "Partager le document anonymisé"))
+                val fichiers = vm.aPartager
+                if (fichiers.isEmpty()) return@LaunchedEffect
+                vm.aPartager = emptyList()
+                val uris = ArrayList(fichiers.map { FileProvider.getUriForFile(this@MainActivity, "$packageName.fichiers", it) })
+                val types = fichiers.map { mimeExport(it) }.distinct()
+                val envoi = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                envoi.type = types.singleOrNull() ?: "*/*"
+                envoi.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val titre = if (uris.size == 1) "Partager le document anonymisé" else "Partager les ${uris.size} documents anonymisés"
+                startActivity(Intent.createChooser(envoi, titre))
             }
             ThemeLiasse(vm.ambiance, vm.suivreSysteme) {
                 Appli(
@@ -85,6 +93,8 @@ class MainActivity : ComponentActivity() {
                         reprendreCle = { reprendre.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
                         exporterOffice = { office.launch(vm.nomExportOffice) },
                         partagerOffice = { vm.partagerOffice() },
+                        exporterTout = { dossier.launch(null) },
+                        partagerTout = { vm.partagerTout() },
                     ),
                 )
             }
@@ -98,6 +108,16 @@ class MainActivity : ComponentActivity() {
 
     /** PDF reçu par « Ouvrir avec » ou « Partager ». */
     private fun recevoir(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND_MULTIPLE) {
+            val liste: List<Uri>? = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            if (!liste.isNullOrEmpty()) vm.ouvrir(liste)
+            return
+        }
         val uri: Uri? = when (intent?.action) {
             Intent.ACTION_VIEW -> intent.data
             Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) {
@@ -124,3 +144,12 @@ val TYPES_ACCEPTES = arrayOf(
     "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
     "application/rtf", "text/rtf", "text/*", "image/*",
 )
+
+/** Type d'un fichier exporté, d'après son extension. */
+fun mimeExport(f: java.io.File): String = when (f.extension.lowercase()) {
+    "pdf" -> "application/pdf"
+    "docx" -> Office.mime(Genre.WORD)
+    "xlsx" -> Office.mime(Genre.EXCEL)
+    "pptx" -> Office.mime(Genre.POWERPOINT)
+    else -> "*/*"
+}

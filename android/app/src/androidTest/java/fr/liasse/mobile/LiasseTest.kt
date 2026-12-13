@@ -16,6 +16,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import kotlinx.coroutines.launch
+import androidx.lifecycle.viewModelScope
 import org.junit.runner.RunWith
 import java.io.File
 
@@ -362,6 +364,70 @@ class LiasseTest {
             val valeurs = (0 until bandes.length()).map { bandes.getJSONArray(it).getString(5) }
             assertTrue(valeurs.toString(), valeurs.any { "VERNET" in it } && valeurs.any { "FONTANEL" in it })
             assertTrue(j.getJSONObject("etiquettes").length() > 3)
+        }
+    }
+
+    @Test
+    fun plusieursDocumentsAnonymisesEnsemble() {
+        val pdf = copie("contrat.pdf")
+        val pptx = copie("reunion.pptx")
+        val xlsx = copie("clients.xlsx")
+        val sortie = File(ctx.cacheDir, "tous").apply { deleteRecursively(); mkdirs() }
+        val cle = File(ctx.cacheDir, "cle_tous.json").apply { delete() }
+        ActivityScenario.launch(MainActivity::class.java).use { s ->
+            s.onActivity { it.vm.choisirMode(Mode.ANONYMISER); it.vm.ouvrir(listOf(Uri.fromFile(pdf), Uri.fromFile(pptx), Uri.fromFile(xlsx))) }
+            attendre(s, 120) { it.onglets.size == 3 && it.travail == null && it.entrees.any { e -> e.def.valeur == "Paul VERNET" } }
+            capture("plusieurs_documents.png")
+            var code = ""
+            s.onActivity { a ->
+                val vm = a.vm
+                // une seule ligne pour Paul VERNET, comptée dans les trois documents
+                val e = vm.entrees.single { it.def.valeur == "Paul VERNET" }
+                code = e.def.code
+                assertTrue("occurrences ${e.occurrences}", e.occurrences >= 3)
+                assertEquals(vm.onglets.last(), vm.actif)
+                // le PowerPoint affiché a ses propres bandes ; changer d'onglet garde l'état de chacun
+                assertTrue(vm.bandes.values.flatten().any { it.cle == e.def.cle })
+                vm.afficher(vm.onglets.first())
+                assertEquals("contrat", vm.document?.nom)
+                assertTrue(vm.bandes.values.flatten().any { it.cle == e.def.cle })
+                assertEquals(vm.onglets[0] to 0, vm.premiereApparition(e.def.cle)?.let { it.first to it.second })
+                vm.exporterCle(Uri.fromFile(cle))
+            }
+            attendre(s, 20) { cle.exists() && cle.length() > 0 }
+            // tout exporter : chaque document dans son format, la clé complétée pour le PDF
+            var phrase: String? = null
+            s.onActivity { a ->
+                a.vm.viewModelScope.launch {
+                    phrase = a.vm.exporterTousVers { nom, _ -> val f = File(sortie, nom); Pair({ f.outputStream() }, Uri.fromFile(f)) }
+                }
+            }
+            attendre(s, 120) { phrase != null && it.travail == null }
+            assertTrue(phrase, phrase!!.startsWith("3 document(s)"))
+            val noms = sortie.list()!!.sorted()
+            assertEquals(listOf("clients_anonymise.xlsx", "contrat_caviarde.pdf", "reunion_anonymise.pptx"), noms)
+            val tp = Formats.pptx(File(sortie, "reunion_anonymise.pptx")).blocs.joinToString("\n") { it.texte }
+            val tx = Formats.xlsx(File(sortie, "clients_anonymise.xlsx")).blocs.joinToString("\n") { it.texte }
+            assertTrue(tp, tp.contains("[$code]") && !tp.contains("VERNET"))
+            assertTrue(tx, tx.contains("[$code]") && !tx.contains("VERNET"))
+            PDDocument.load(File(sortie, "contrat_caviarde.pdf")).use { p ->
+                val t = PDFTextStripper().getText(p)
+                assertFalse(t, t.contains("VERNET", ignoreCase = true))
+            }
+            // clé : même code pour la valeur, et bandes du PDF pour la remise en clair
+            val j = org.json.JSONObject(cle.readText())
+            val etiquettes = j.getJSONObject("etiquettes")
+            assertTrue(etiquettes.keys().asSequence().any { k ->
+                etiquettes.getJSONObject(k).let { it.optString("valeur") == "Paul VERNET" && it.optString("code") == code }
+            })
+            assertTrue(j.getJSONObject("caviardes").has("contrat_caviarde.pdf"))
+            // fermer un document : les autres restent, la table suit
+            s.onActivity { a ->
+                a.vm.fermerDocument()
+                assertEquals(2, a.vm.onglets.size)
+                assertTrue(a.vm.document != null)
+            }
+            attendre(s, 60) { it.travail == null && it.entrees.any { e -> e.def.valeur == "Paul VERNET" } }
         }
     }
 }

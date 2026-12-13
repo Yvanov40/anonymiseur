@@ -67,6 +67,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -170,7 +173,7 @@ fun Appli(vm: AppVM, actions: Actions) {
         snackbarHost = { SnackbarHost(annonces) },
         floatingActionButton = {
             if (doc != null && anonymiser && vm.travail == null && vm.pages.isNotEmpty() && vm.selection == null) {
-                BoutonExporter(actions, vm.origine?.second)
+                BoutonExporter(actions, vm.origine?.second, vm.onglets.size)
             }
         },
     ) { marges ->
@@ -178,6 +181,7 @@ fun Appli(vm: AppVM, actions: Actions) {
             if (doc == null) {
                 Accueil(vm, actions.ouvrir)
             } else {
+                if (vm.onglets.size > 1) Onglets(vm)
                 ChoixMode(vm)
                 vm.travail?.let { t ->
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -239,7 +243,7 @@ private fun BarreTitre(vm: AppVM, actions: Actions, ouvrirTable: () -> Unit, ouv
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Plus") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Ouvrir un document") }, onClick = { menu = false; actions.ouvrir() })
+                    DropdownMenuItem(text = { Text("Ajouter des documents…") }, onClick = { menu = false; actions.ouvrir() })
                     DropdownMenuItem(
                         text = { Text("Enregistrer une copie surlignée") },
                         enabled = vm.surlignages.isNotEmpty(),
@@ -247,7 +251,10 @@ private fun BarreTitre(vm: AppVM, actions: Actions, ouvrirTable: () -> Unit, ouv
                     )
                     DropdownMenuItem(text = { Text("Apparence et mise à jour") }, onClick = { menu = false; ouvrirApparence() })
                     HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Fermer le document") }, onClick = { menu = false; vm.fermerDocument() })
+                    DropdownMenuItem(text = { Text("Fermer ce document") }, onClick = { menu = false; vm.fermerDocument() })
+                    if (vm.onglets.size > 1) {
+                        DropdownMenuItem(text = { Text("Tout fermer (${vm.onglets.size} documents)") }, onClick = { menu = false; vm.toutFermer() })
+                    }
                 }
             }
         },
@@ -324,17 +331,26 @@ private fun BarreSelection(vm: AppVM) {
 }
 
 @Composable
-private fun BoutonExporter(actions: Actions, origine: Genre?) {
+private fun BoutonExporter(actions: Actions, origine: Genre?, nombre: Int) {
     var menu by remember { mutableStateOf(false) }
     Box {
         ExtendedFloatingActionButton(
             onClick = { menu = true },
             icon = { Icon(Icons.Default.Share, contentDescription = null) },
-            text = { Text(if (origine == null) "Exporter le PDF" else "Exporter") },
+            text = { Text(if (origine == null && nombre < 2) "Exporter le PDF" else "Exporter") },
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
         )
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (nombre > 1) {
+                // tous les documents ouverts, chacun dans son format, mêmes codes partout
+                DropdownMenuItem(text = { Text("Tout enregistrer ($nombre documents) dans un dossier…") },
+                    onClick = { menu = false; actions.exporterTout() })
+                DropdownMenuItem(text = { Text("Tout partager ($nombre documents)") }, onClick = { menu = false; actions.partagerTout() })
+                HorizontalDivider()
+                Text("Ce document seulement", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            }
             val pdf = if (origine == null) "" else " en PDF"
             if (origine != null) {
                 // document d'origine Word / Excel / PowerPoint : même format, mise en forme gardée, valeurs -> [P1]…
@@ -344,6 +360,32 @@ private fun BoutonExporter(actions: Actions, origine: Genre?) {
             }
             DropdownMenuItem(text = { Text("Enregistrer$pdf sur le téléphone…") }, onClick = { menu = false; actions.exporter() })
             DropdownMenuItem(text = { Text("Partager$pdf (mail, messagerie…)") }, onClick = { menu = false; actions.partager() })
+        }
+    }
+}
+
+/** Documents ouverts : un onglet chacun (toucher pour l'afficher, ✕ pour le fermer). */
+@Composable
+private fun Onglets(vm: AppVM) {
+    val etat = rememberLazyListState()
+    val rang = vm.onglets.indexOf(vm.actif)
+    LaunchedEffect(rang) { if (rang >= 0) etat.animateScrollToItem(rang) }
+    LazyRow(
+        state = etat,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        items(vm.onglets.toList(), key = { it.dossier.path }) { o ->
+            InputChip(
+                selected = o === vm.actif,
+                onClick = { vm.afficher(o) },
+                label = { Text(o.document.nom, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp)) },
+                trailingIcon = {
+                    Icon(Icons.Default.Close, contentDescription = "Fermer ${o.document.nom}",
+                        modifier = Modifier.size(18.dp).clickable { vm.fermer(o) })
+                },
+            )
         }
     }
 }
@@ -369,7 +411,7 @@ private fun Accueil(vm: AppVM, ouvrir: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(
                 "Lisez, cherchez et surlignez vos PDF, et anonymisez-les : noms, sociétés, adresses, IBAN, numéros… sont " +
-                    "trouvés et masqués partout.\nWord, PowerPoint, Excel, photos… sont convertis en PDF automatiquement.\nTout se fait sur le téléphone, sans connexion : vos documents n'en sortent pas.",
+                    "trouvés et masqués partout. Ouvrez plusieurs documents d'un coup : ils sont anonymisés ensemble, avec les mêmes codes.\nWord, PowerPoint, Excel, photos… sont convertis en PDF automatiquement.\nTout se fait sur le téléphone, sans connexion : vos documents n'en sortent pas.",
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -377,7 +419,7 @@ private fun Accueil(vm: AppVM, ouvrir: () -> Unit) {
             Button(onClick = ouvrir, contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp)) {
                 Icon(Icons.Default.Add, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Ouvrir un document", fontSize = 16.sp)
+                Text("Ouvrir des documents", fontSize = 16.sp)
             }
             if (vm.recents.isNotEmpty()) {
                 Spacer(Modifier.height(32.dp))
@@ -893,10 +935,14 @@ private fun Table(vm: AppVM, actions: Actions, fermer: () -> Unit) {
             items(visibles, key = { it.def.cle }) { e ->
                 Row(
                     Modifier.fillMaxWidth().clickable {
-                        val page = vm.bandes.entries.sortedBy { it.key }.firstOrNull { (_, l) -> l.any { it.cle == e.def.cle } }?.key
-                        if (page != null) {
+                        // première page où la valeur apparaît, dans ce document ou sinon dans un autre document ouvert
+                        val (onglet, page) = vm.premiereApparition(e.def.cle) ?: (null to null)
+                        if (onglet != null && page != null) {
                             fermer()
-                            portee.launch { vm.liste.animateScrollToItem(page) }
+                            if (onglet !== vm.actif) {
+                                vm.afficher(onglet)
+                                vm.liste.requestScrollToItem(page)
+                            } else portee.launch { vm.liste.animateScrollToItem(page) }
                         }
                     }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,

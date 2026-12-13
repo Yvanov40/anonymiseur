@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.RectF
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
@@ -39,6 +40,29 @@ data class Selection(val page: Int, val debut: Int, val fin: Int) {
     val indices: IntRange get() = minOf(debut, fin)..maxOf(debut, fin)
 }
 
+/**
+ * Document ouvert (un onglet). L'écran travaille sur les champs de l'AppVM ; l'état d'un onglet est rangé ici
+ * quand on passe à un autre, puis remis quand on y revient.
+ */
+class Onglet(
+    val document: DocumentPdf,
+    /** Fichier Word / Excel / PowerPoint d'origine (le document affiché en est la conversion en PDF). */
+    val origine: Pair<File, Genre>?,
+    val dossier: File,
+    val cle: String,
+    val uri: String?,
+) {
+    var pages: List<TextePage> = emptyList()
+    var bandes: Map<Int, List<Bande>> = emptyMap()
+    var zones: List<Pair<Int, RectF>> = emptyList()
+    var surlignages: List<Surlignage> = emptyList()
+    var premiere = 0
+    var decalagePremiere = 0
+    var zoom = 1f
+    var decalage = 0f
+    var lecture: Job? = null
+}
+
 /** Résultat de recherche : mots trouvés sur une page. */
 data class Resultat(val page: Int, val mots: List<Int>)
 
@@ -51,9 +75,11 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     var recents by mutableStateOf(reglages.recents())
         private set
 
-    var document by mutableStateOf<DocumentPdf?>(null)
+    /** Documents ouverts (onglets) : l'anonymisation est commune à tous (mêmes valeurs, mêmes codes). */
+    val onglets = mutableStateListOf<Onglet>()
+    var actif by mutableStateOf<Onglet?>(null)
         private set
-    private var cleDocument = ""
+    val document: DocumentPdf? get() = actif?.document
     var mode by mutableStateOf(Mode.LECTURE)
         private set
     var travail by mutableStateOf<String?>(null)   // analyse ou export en cours
@@ -70,7 +96,6 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     val entrees = mutableStateListOf<Entree>()
     val liste = LazyListState()
     private var analysee = false
-    private var tacheLecture: Job? = null
 
     // lecteur : recherche, sélection, surlignages
     var recherche by mutableStateOf<String?>(null)  // null : barre de recherche fermée
@@ -96,10 +121,9 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     private val exports = mutableMapOf<String, Export>()
     /** Fichier de la clé enregistrée ou reprise : complété tout seul à chaque export. */
     private var cleUri: Uri? = null
-    /** Fichier Word / Excel / PowerPoint d'origine (le document affiché en est la conversion en PDF). */
-    var origine by mutableStateOf<Pair<File, Genre>?>(null)
-        private set
-    var aPartager by mutableStateOf<File?>(null)    // fichier prêt : l'écran ouvre « Partager »
+    /** Fichier Word / Excel / PowerPoint d'origine du document affiché. */
+    val origine: Pair<File, Genre>? get() = actif?.origine
+    var aPartager by mutableStateOf<List<File>>(emptyList())    // fichier prêt : l'écran ouvre « Partager »
 
     private val detecteur by lazy {
         val a = getApplication<Application>().assets
@@ -125,78 +149,108 @@ class AppVM(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ ouverture
 
-    fun ouvrir(uri: Uri) {
+    init {
+        // copies privées laissées par une session précédente
+        File(app.cacheDir, "documents").listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    fun ouvrir(uri: Uri) = ouvrir(listOf(uri))
+
+    /** Ouvre un ou plusieurs documents, chacun dans son onglet (celui déjà ouvert est simplement affiché). */
+    fun ouvrir(uris: List<Uri>) {
         viewModelScope.launch {
-            travail = "Ouverture…"
             val ctx = getApplication<Application>()
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    var nom = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "document"
-                    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0)?.let { nom = it }
+            val messages = mutableListOf<String>()
+            var ajoutes = 0
+            for ((rang, uri) in uris.withIndex()) {
+                val deja = onglets.firstOrNull { it.uri == uri.toString() }
+                if (deja != null) { afficher(deja); continue }
+                travail = if (uris.size > 1) "Ouverture ${rang + 1}/${uris.size}…" else "Ouverture…"
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        var nom = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "document"
+                        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0)?.let { nom = it }
+                        }
+                        // copie privée : le document reste lisible même si l'application d'origine retire l'accès
+                        val dossier = File(ctx.cacheDir, "documents/${System.nanoTime()}").apply { mkdirs() }
+                        try {
+                            val brut = File(dossier, "source")
+                            ctx.contentResolver.openInputStream(uri)!!.use { e -> brut.outputStream().use { e.copyTo(it) } }
+                            val copie = File(dossier, "document.pdf")
+                            // Word, PowerPoint, Excel, images… : converti en PDF automatiquement
+                            val genre = Conversion.versPdf(brut, nom, ctx.contentResolver.getType(uri), copie)
+                            // Word, Excel, PowerPoint : l'original est gardé pour l'export dans son format
+                            val original = Office.extension(genre)?.let { ext -> File(dossier, "original.$ext").also { brut.renameTo(it) } }
+                            brut.delete()
+                            if (genre != Genre.PDF || nom.lowercase().endsWith(".pdf")) nom = nom.substringBeforeLast('.').ifBlank { nom }
+                            val d = DocumentPdf(copie, nom)
+                            Onglet(d, original?.let { it to genre }, dossier, "${d.nom}|${copie.length()}", uri.toString()) to genre
+                        } catch (e: Throwable) {
+                            dossier.deleteRecursively()
+                            throw e
+                        }
                     }
-                    // copie privée : le PDF reste lisible même si l'application d'origine retire l'accès
-                    val dossier = File(ctx.cacheDir, "documents").apply { mkdirs() }
-                    dossier.listFiles()?.forEach { it.delete() }
-                    val brut = File(dossier, "source")
-                    ctx.contentResolver.openInputStream(uri)!!.use { e -> brut.outputStream().use { e.copyTo(it) } }
-                    val copie = File(dossier, "${System.currentTimeMillis()}.pdf")
-                    // Word, PowerPoint, Excel, images… : converti en PDF automatiquement
-                    val genre = try {
-                        Conversion.versPdf(brut, nom, ctx.contentResolver.getType(uri), copie)
-                    } catch (e: Throwable) {
-                        brut.delete()
-                        throw e
+                }
+                res.onSuccess { (o, genre) ->
+                    o.premiere = reglages.page(o.cle).coerceIn(0, o.document.nbPages - 1)
+                    onglets += o
+                    ajoutes++
+                    afficher(o)
+                    if (uri.scheme == "content") {
+                        runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                        recents = reglages.noterRecent(Recent(uri.toString(), o.document.nom, System.currentTimeMillis(), o.document.nbPages))
                     }
-                    // Word, Excel, PowerPoint : l'original est gardé pour l'export dans son format
-                    val original = Office.extension(genre)?.let { ext ->
-                        File(dossier, "original.$ext").also { brut.renameTo(it) }
+                    if (genre != Genre.PDF) {
+                        messages += if (genre == Genre.IMAGE) "Image convertie en PDF : le texte est lu par reconnaissance (OCR)."
+                        else "Document ${genre.libelle} converti en PDF pour l'affichage (l'export peut le garder en ${genre.libelle})."
                     }
-                    brut.delete()
-                    if (genre != Genre.PDF || nom.lowercase().endsWith(".pdf")) nom = nom.substringBeforeLast('.').ifBlank { nom }
-                    Triple(DocumentPdf(copie, nom), genre, original)
+                    lireTexte(o)
+                }.onFailure {
+                    messages += if (it is FormatNonPrisEnCharge) it.message ?: "Format non pris en charge."
+                    else if (recents.any { r -> r.uri == uri.toString() }) {
+                        recents = reglages.retirerRecent(uri.toString())
+                        "Ce document n'est plus accessible (déplacé ou supprimé) : retiré des récents."
+                    } else "Un fichier ne peut pas être ouvert (fichier abîmé ou protégé par un mot de passe)."
                 }
             }
             travail = null
-            res.onSuccess { (d, genre, original) ->
-                tacheLecture?.cancel()
-                origine = original?.let { it to genre }
-                document?.fermer()
-                document = d
-                cleDocument = "${d.nom}|${d.fichier.length()}"
-                pages = emptyList(); bandes = emptyMap(); entrees.clear(); analysee = false
-                surlignages.clear(); zones.clear(); selection = null; fermerRecherche()
-                zoom = 1f; decalage = 0f
-                // reprise là où l'on s'était arrêté
-                liste.scrollToItem(reglages.page(cleDocument).coerceIn(0, d.nbPages - 1))
-                if (uri.scheme == "content") {
-                    runCatching {
-                        ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                }
-                if (uri.scheme == "content") {
-                    recents = reglages.noterRecent(Recent(uri.toString(), d.nom, System.currentTimeMillis(), d.nbPages))
-                }
-                if (genre != Genre.PDF) {
-                    message = if (genre == Genre.IMAGE) "Image convertie en PDF : le texte est lu par reconnaissance (OCR)."
-                    else "Document ${genre.libelle} converti en PDF (mise en page simplifiée, images omises)."
-                }
-                lireTexte(d)
-                if (mode == Mode.ANONYMISER) analyser()
-            }.onFailure {
-                if (it is FormatNonPrisEnCharge) {
-                    message = it.message
-                } else if (recents.any { r -> r.uri == uri.toString() }) {
-                    recents = reglages.retirerRecent(uri.toString())
-                    message = "Ce document n'est plus accessible (déplacé ou supprimé) : retiré des récents."
-                } else {
-                    message = "Ce fichier ne peut pas être ouvert (fichier abîmé ou protégé par un mot de passe)."
-                }
-            }
+            if (ajoutes > 1) messages.add(0, "$ajoutes documents ouverts : l'anonymisation est commune à tous.")
+            if (messages.isNotEmpty()) message = messages.distinct().joinToString("\n")
+            if (ajoutes > 0 && mode == Mode.ANONYMISER) analyser()
         }
     }
 
-    fun ouvrirRecent(r: Recent) = ouvrir(Uri.parse(r.uri))
+    /** Range l'état du document affiché dans son onglet (avant d'en afficher un autre ou de tout exporter). */
+    private fun ranger() {
+        val o = actif ?: return
+        o.pages = pages
+        o.bandes = bandes
+        o.zones = zones.toList()
+        o.surlignages = surlignages.toList()
+        o.premiere = liste.firstVisibleItemIndex
+        o.decalagePremiere = liste.firstVisibleItemScrollOffset
+        o.zoom = zoom
+        o.decalage = decalage
+    }
+
+    /** Affiche un des documents ouverts. */
+    fun afficher(o: Onglet) {
+        if (o === actif) return
+        ranger()
+        actif = o
+        pages = o.pages
+        bandes = o.bandes
+        zones.clear(); zones.addAll(o.zones)
+        surlignages.clear(); surlignages.addAll(o.surlignages)
+        selection = null; zoneEnCours = null
+        zoom = o.zoom; decalage = o.decalage
+        lecture = if (o.pages.isEmpty() && o.lecture?.isActive == true) "Lecture du texte…" else null
+        liste.requestScrollToItem(o.premiere, o.decalagePremiere)
+        recherche?.let { chercher(it) }
+    }
+
+    fun ouvrirRecent(r: Recent) = ouvrir(listOf(Uri.parse(r.uri)))
 
     fun rafraichirRecents() {
         recents = reglages.recents()
@@ -206,28 +260,51 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         recents = reglages.retirerRecent(r.uri)
     }
 
+    /** Ferme le document affiché ; les autres restent ouverts. */
     fun fermerDocument() {
-        origine = null
-        tacheLecture?.cancel()
-        document?.fermer()
-        document = null
-        pages = emptyList(); bandes = emptyMap(); entrees.clear(); analysee = false
-        surlignages.clear(); zones.clear(); selection = null; fermerRecherche()
-        lecture = null
+        val o = actif ?: return
+        fermer(o)
+    }
+
+    fun fermer(o: Onglet) {
+        val rang = onglets.indexOf(o)
+        if (rang < 0) return
+        if (o === actif) ranger()
+        o.lecture?.cancel()
+        o.document.fermer()
+        o.dossier.deleteRecursively()
+        onglets.removeAt(rang)
+        if (o === actif) {
+            actif = null
+            pages = emptyList(); bandes = emptyMap(); surlignages.clear(); zones.clear()
+            selection = null; lecture = null
+            onglets.getOrNull(minOf(rang, onglets.size - 1))?.let { afficher(it) }
+        }
+        if (onglets.isEmpty()) {
+            entrees.clear(); analysee = false
+            fermerRecherche()
+        } else if (analysee) {
+            analyser()  // valeurs du document fermé retirées de la table
+        }
+    }
+
+    fun toutFermer() {
+        onglets.toList().forEach { fermer(it) }
     }
 
     fun noterPage(page: Int) {
-        if (document != null) reglages.noterPage(cleDocument, page)
+        actif?.let { reglages.noterPage(it.cle, page) }
     }
 
     /** Texte de toutes les pages, lu en arrière-plan dès l'ouverture (recherche, sélection, anonymisation). */
-    private fun lireTexte(doc: DocumentPdf) {
-        tacheLecture = viewModelScope.launch {
-            lecture = "Lecture du texte…"
+    private fun lireTexte(o: Onglet) {
+        o.lecture = viewModelScope.launch {
+            if (actif === o) lecture = "Lecture du texte…"
             val lus = withContext(Dispatchers.Default) {
-                doc.lireMots { t -> viewModelScope.launch { if (document === doc) lecture = t } }
+                o.document.lireMots { t -> viewModelScope.launch { if (actif === o) lecture = t } }
             }
-            if (document === doc) {
+            o.pages = lus
+            if (actif === o) {
                 pages = lus
                 lecture = null
                 recherche?.let { chercher(it) }
@@ -242,41 +319,69 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         if (m == Mode.ANONYMISER && !analysee) analyser()
     }
 
+    private var tacheAnalyse: Job? = null
+
+    /**
+     * Recherche des données dans TOUS les documents ouverts : une seule table, mêmes codes partout. Les valeurs
+     * ajoutées à la main et celles de la clé reprise sont gardées si elles sont encore dans un des documents.
+     */
     private fun analyser() {
-        val doc = document ?: return
+        if (onglets.isEmpty()) return
         analysee = true
-        viewModelScope.launch {
-            travail = "Lecture du document…"
-            tacheLecture?.join()
-            if (document !== doc) return@launch
-            if (pages.isEmpty()) {  // lecture interrompue : on la refait ici
-                pages = withContext(Dispatchers.Default) { doc.lireMots { t -> viewModelScope.launch { travail = t } } }
-                lecture = null
+        tacheAnalyse?.cancel()
+        tacheAnalyse = viewModelScope.launch {
+            travail = "Lecture des documents…"
+            for (o in onglets.toList()) {
+                o.lecture?.join()
+                if (o.pages.isEmpty() && o in onglets) {  // lecture interrompue : on la refait ici
+                    o.pages = withContext(Dispatchers.Default) {
+                        o.document.lireMots { t -> viewModelScope.launch { travail = "${o.document.nom} : $t" } }
+                    }
+                    if (actif === o) { pages = o.pages; lecture = null }
+                }
             }
             travail = "Recherche des données personnelles…"
-            val lus = pages
+            val docs = onglets.toList()
             val reprises = definitionsReprises
-            val (defs, bd) = withContext(Dispatchers.Default) {
-                val trouvees = detecteur.definitions(detecteur.detecter(lus), reprises)
-                val bd = detecteur.balayer(lus, trouvees)
-                // valeurs de la clé reprise : gardées seulement si elles sont dans ce document
-                val presentes = bd.values.flatten().map { it.cle }.toSet()
-                trouvees.filter { it !in reprises || it.cle in presentes } to bd
+            val connues = entrees.map { it.def }
+            val etats = entrees.associate { it.def.cle to it.masquee }
+            val defs = withContext(Dispatchers.Default) {
+                val existantes = reprises.filter { r -> connues.none { it.cle == r.cle } } + connues
+                val trouvees = detecteur.definitions(detecteur.detecter(docs.flatMap { it.pages }), existantes)
+                // valeurs déjà connues : gardées seulement si elles sont dans un des documents ouverts
+                val presentes = docs.flatMap { o -> detecteur.balayer(o.pages, existantes).values.flatten().map { it.cle } }.toSet()
+                trouvees.filter { it !in existantes || it.cle in presentes }
             }
-            if (document !== doc) return@launch
             entrees.clear()
-            entrees.addAll(defs.map { Entree(it) })
-            appliquer(bd)
+            entrees.addAll(defs.map { d -> Entree(d).also { e -> etats[d.cle]?.let { e.masquee = it } } })
+            rebalayer()
             travail = null
+            val dans = if (docs.size > 1) " dans les ${docs.size} documents" else ""
             message = if (entrees.isEmpty()) "Aucune donnée trouvée : touchez un mot pour le masquer."
-            else "${entrees.size} donnée(s) masquée(s). Touchez un mot pour le masquer ou le démasquer."
+            else "${entrees.size} donnée(s) masquée(s)$dans. Touchez un mot pour le masquer ou le démasquer."
         }
     }
 
-    private fun appliquer(bd: Map<Int, List<Bande>>) {
-        bandes = bd
-        val compte = bd.values.flatten().groupingBy { it.cle }.eachCount()
+    /** Bandes de chaque document ouvert d'après la table, et nombre d'occurrences (tous documents confondus). */
+    private suspend fun rebalayer() {
+        ranger()
+        val defs = entrees.map { it.def }
+        val docs = onglets.toList()
+        val res = withContext(Dispatchers.Default) { docs.map { detecteur.balayer(it.pages, defs) } }
+        docs.zip(res).forEach { (o, b) -> o.bandes = b }
+        actif?.let { bandes = it.bandes }
+        val compte = res.flatMap { it.values.flatten() }.groupingBy { it.cle }.eachCount()
         entrees.forEach { it.occurrences = compte[it.def.cle] ?: 0 }
+    }
+
+    /** Document et page où une valeur de la table apparaît d'abord (le document affiché en priorité). */
+    fun premiereApparition(cle: String): Pair<Onglet, Int>? {
+        val ordre = listOfNotNull(actif) + onglets.filter { it !== actif }
+        for (o in ordre) {
+            val b = if (o === actif) bandes else o.bandes
+            b.entries.sortedBy { it.key }.firstOrNull { (_, l) -> l.any { it.cle == cle } }?.let { return o to it.key }
+        }
+        return null
     }
 
     /** Ajoute une valeur à masquer (saisie dans la table, mot touché ou texte sélectionné). */
@@ -295,8 +400,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             }
             val nouvelle = defs.last()
             entrees += Entree(nouvelle)
-            val bd = withContext(Dispatchers.Default) { detecteur.balayer(pages, entrees.map { it.def }) }
-            appliquer(bd)
+            rebalayer()
             message = "« $v » masqué partout (${nouvelle.code}, ${entree(nouvelle.cle)?.occurrences ?: 0} fois)."
         }
     }
@@ -420,7 +524,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         if (t.isBlank()) return
         if (mode != Mode.ANONYMISER) choisirMode(Mode.ANONYMISER)
         viewModelScope.launch {
-            tacheLecture?.join()
+            actif?.lecture?.join()
             while (travail != null) delay(150)
             ajouter("AUTRE", t)
         }
@@ -521,15 +625,25 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    val nomExport: String get() = "${document?.nom ?: "document"}_caviarde.pdf"
+    val nomExport: String get() = actif?.let { nomPdf(it) } ?: "document_caviarde.pdf"
+    val nomExportOffice: String get() = actif?.let { nomOffice(it) } ?: "document_anonymise.docx"
 
-    private suspend fun exporterVers(sortie: () -> OutputStream, nom: String, uri: Uri? = null): Result<Int> {
-        val doc = document ?: return Result.failure(IllegalStateException("aucun document"))
+    private fun nomPdf(o: Onglet) = "${o.document.nom}_caviarde.pdf"
+    private fun nomOffice(o: Onglet) = "${o.document.nom}_anonymise.${o.origine?.second?.let { Office.extension(it) } ?: "docx"}"
+
+    /** Nom et type du fichier exporté « dans son format » : Word / Excel / PowerPoint gardés, le reste en PDF. */
+    private fun exportFormat(o: Onglet): Pair<String, String> =
+        if (o.origine != null) nomOffice(o) to Office.mime(o.origine.second) else nomPdf(o) to "application/pdf"
+
+    /** PDF caviardé d'un document ouvert (bandes noires codées) ; ses bandes sont notées dans la clé. */
+    private suspend fun exporterVers(o: Onglet, sortie: () -> OutputStream, nom: String, uri: Uri? = null): Result<Int> {
+        ranger()
+        val doc = o.document
         val masquees = entrees.filter { it.masquee }.associate { it.def.cle to it.def.code }
-        val zonesPages = zones.groupBy({ it.first }, { it.second })
-        val lus = pages
-        val bd = bandes
-        travail = "Export…"
+        val zonesPages = o.zones.groupBy({ it.first }, { it.second })
+        val lus = o.pages
+        val bd = o.bandes
+        travail = "Export de ${doc.nom}…"
         val res = withContext(Dispatchers.IO) {
             runCatching {
                 // empreinte du fichier produit : la clé le retrouve même s'il est renommé
@@ -552,33 +666,11 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         return res
     }
 
-    fun exporter(uri: Uri, nom: String = nomExport) {
-        viewModelScope.launch {
-            val res = exporterVers({ getApplication<Application>().contentResolver.openOutputStream(uri)!! }, nom, uri)
-            message = res.fold({ n -> "PDF anonymisé enregistré ($n élément(s) masqué(s)). " + completerCle() },
-                { "L'export a échoué : ${it.message}" })
-        }
-    }
-
-    /** Export dans un fichier temporaire, puis la fenêtre « Partager » d'Android (messagerie, mail, Drive…). */
-    fun partager() {
-        viewModelScope.launch {
-            val dossier = File(getApplication<Application>().cacheDir, "partage").apply { mkdirs() }
-            dossier.listFiles()?.forEach { it.delete() }
-            val f = File(dossier, nomExport)
-            val res = exporterVers({ f.outputStream() }, nomExport)
-            res.onSuccess { aPartager = f; message = completerCle() }.onFailure { message = "L'export a échoué : ${it.message}" }
-        }
-    }
-
-    val nomExportOffice: String
-        get() = "${document?.nom ?: "document"}_anonymise.${origine?.second?.let { Office.extension(it) } ?: "docx"}"
-
     /** Word / Excel / PowerPoint anonymisé : chaque valeur masquée devient son code ([P1]…), mise en forme gardée. */
-    private suspend fun exporterOfficeVers(sortie: () -> OutputStream): Result<Int> {
-        val (fichier, genre) = origine ?: return Result.failure(IllegalStateException("pas de document Office"))
+    private suspend fun exporterOfficeVers(o: Onglet, sortie: () -> OutputStream): Result<Int> {
+        val (fichier, genre) = o.origine ?: return Result.failure(IllegalStateException("pas de document Office"))
         val defs = entrees.filter { it.masquee }.map { it.def }
-        travail = "Export ${genre.libelle}…"
+        travail = "Export de ${o.document.nom} (${genre.libelle})…"
         val res = withContext(Dispatchers.IO) {
             runCatching { sortie().use { Office.exporter(fichier, genre, detecteur.remplacements(defs), it) } }
         }
@@ -586,30 +678,108 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         return res
     }
 
-    private fun phraseOffice(n: Int): String {
-        val genre = origine?.second?.libelle ?: "Office"
-        val zonesNote = if (zones.isNotEmpty()) " Les zones tracées à la main ne s'appliquent qu'au PDF." else ""
+    /** Exporte un document dans son format d'origine (Office) ou en PDF. */
+    private suspend fun exporterDansSonFormat(o: Onglet, sortie: () -> OutputStream, nom: String, uri: Uri?): Result<Int> =
+        if (o.origine != null) exporterOfficeVers(o, sortie) else exporterVers(o, sortie, nom, uri)
+
+    fun exporter(uri: Uri, nom: String = nomExport) {
+        val o = actif ?: return
+        viewModelScope.launch {
+            val res = exporterVers(o, { getApplication<Application>().contentResolver.openOutputStream(uri)!! }, nom, uri)
+            message = res.fold({ n -> "PDF anonymisé enregistré ($n élément(s) masqué(s)). " + completerCle() },
+                { "L'export a échoué : ${it.message}" })
+        }
+    }
+
+    private fun dossierPartage(): File =
+        File(getApplication<Application>().cacheDir, "partage").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+
+    /** Export dans un fichier temporaire, puis la fenêtre « Partager » d'Android (messagerie, mail, Drive…). */
+    fun partager() {
+        val o = actif ?: return
+        viewModelScope.launch {
+            val f = File(dossierPartage(), nomPdf(o))
+            val res = exporterVers(o, { f.outputStream() }, f.name)
+            res.onSuccess { aPartager = listOf(f); message = completerCle() }.onFailure { message = "L'export a échoué : ${it.message}" }
+        }
+    }
+
+    private fun phraseOffice(o: Onglet, n: Int): String {
+        val genre = o.origine?.second?.libelle ?: "Office"
+        val zonesNote = if (o.zones.isNotEmpty()) " Les zones tracées à la main ne s'appliquent qu'au PDF." else ""
         return "$genre anonymisé enregistré ($n remplacement(s) par les codes [P1]…).$zonesNote "
     }
 
     fun exporterOffice(uri: Uri) {
+        val o = actif ?: return
         viewModelScope.launch {
-            val res = exporterOfficeVers { getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!! }
-            message = res.fold({ n -> phraseOffice(n) + completerCle() }, { "L'export a échoué : ${it.message}" })
+            ranger()
+            val res = exporterOfficeVers(o) { getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!! }
+            message = res.fold({ n -> phraseOffice(o, n) + completerCle() }, { "L'export a échoué : ${it.message}" })
         }
     }
 
     fun partagerOffice() {
+        val o = actif ?: return
         viewModelScope.launch {
-            val dossier = File(getApplication<Application>().cacheDir, "partage").apply { mkdirs() }
-            dossier.listFiles()?.forEach { it.delete() }
-            val f = File(dossier, nomExportOffice)
-            val res = exporterOfficeVers { f.outputStream() }
-            res.onSuccess { aPartager = f; message = completerCle() }.onFailure { message = "L'export a échoué : ${it.message}" }
+            val f = File(dossierPartage(), nomOffice(o))
+            val res = exporterOfficeVers(o) { f.outputStream() }
+            res.onSuccess { aPartager = listOf(f); message = completerCle() }.onFailure { message = "L'export a échoué : ${it.message}" }
         }
     }
 
-    /** Toutes les valeurs connues : celles de la clé reprise, puis celles de ce document. */
+    /**
+     * Tous les documents ouverts, chacun dans son format (Word, Excel, PowerPoint gardés ; le reste en PDF caviardé),
+     * avec les mêmes codes partout. [creer] fabrique le fichier de sortie (nom, type) -> (flux, adresse éventuelle).
+     * Renvoie la phrase à afficher.
+     */
+    suspend fun exporterTousVers(creer: (String, String) -> Pair<() -> OutputStream, Uri?>?): String {
+        ranger()
+        var ok = 0
+        val echecs = mutableListOf<String>()
+        for (o in onglets.toList()) {
+            val (nom, mime) = exportFormat(o)
+            val cible = withContext(Dispatchers.IO) { runCatching { creer(nom, mime) }.getOrNull() }
+            if (cible == null) { echecs += o.document.nom; continue }
+            exporterDansSonFormat(o, cible.first, nom, cible.second).onSuccess { ok++ }.onFailure { echecs += o.document.nom }
+        }
+        val zonesNote = if (onglets.any { it.origine != null && it.zones.isNotEmpty() }) " Les zones tracées à la main ne s'appliquent qu'aux PDF." else ""
+        val echec = if (echecs.isEmpty()) "" else " Échec pour : ${echecs.joinToString(", ")}."
+        return "$ok document(s) anonymisé(s), mêmes codes partout.$echec$zonesNote " + completerCle()
+    }
+
+    /** Tous les documents dans un dossier choisi (ACTION_OPEN_DOCUMENT_TREE). */
+    fun exporterTout(dossier: Uri) {
+        viewModelScope.launch {
+            val r = getApplication<Application>().contentResolver
+            val parent = DocumentsContract.buildDocumentUriUsingTree(dossier, DocumentsContract.getTreeDocumentId(dossier))
+            message = exporterTousVers { nom, mime ->
+                val uri = DocumentsContract.createDocument(r, parent, mime, nom) ?: return@exporterTousVers null
+                Pair({ r.openOutputStream(uri, "wt")!! }, uri)
+            }
+        }
+    }
+
+    /** Tous les documents anonymisés dans la fenêtre « Partager » (envoi groupé). */
+    fun partagerTout() {
+        viewModelScope.launch {
+            val dossier = dossierPartage()
+            val fichiers = mutableListOf<File>()
+            val phrase = exporterTousVers { nom, _ ->
+                // deux documents du même nom : le second est numéroté
+                var f = File(dossier, nom)
+                var n = 2
+                while (f.exists() || f in fichiers) { f = File(dossier, nom.substringBeforeLast('.') + " ($n)." + nom.substringAfterLast('.')); n++ }
+                fichiers += f
+                Pair({ f.outputStream() }, null)
+            }
+            val prets = fichiers.filter { it.exists() && it.length() > 0 }
+            if (prets.isNotEmpty()) aPartager = prets
+            message = phrase
+        }
+    }
+
+    /** Toutes les valeurs connues : celles de la clé reprise, puis celles des documents ouverts. */
     private fun toutesLesDefinitions(): List<Definition> {
         val doc = entrees.map { it.def }
         return definitionsReprises.filter { d -> doc.none { it.cle == d.cle } } + doc
@@ -685,6 +855,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
                 retenirCle(uri)
                 definitionsReprises = defs
                 nomCle = nom
+                entrees.clear()  // codes de la clé reprise : ils remplacent ceux déjà attribués
                 if (document != null && mode == Mode.ANONYMISER) analyser() else analysee = false
                 message = "Clé reprise : ${defs.size} valeur(s) connue(s), mêmes codes qu'avant."
             }.onFailure { message = "Ce fichier n'est pas une clé de Liasse (${it.message})." }

@@ -57,6 +57,14 @@
                 <data android:mimeType="text/csv" />
                 <data android:mimeType="text/html" />
             </intent-filter>
+            <!-- plusieurs documents partagés d'un coup (types mélangés : « application/* ») -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
         </activity>
         <provider
             android:name="androidx.core.content.FileProvider"
