@@ -365,18 +365,56 @@ class Journal:
         pass
 
 
-def barre_titre(racine, sombre):
-    """Windows 10/11 : barre de titre sombre en mode sombre."""
+_THEME_FENETRES = None  # thème courant, appliqué à la barre de titre de chaque fenêtre ouverte
+
+
+def _colorref(couleur):
+    """« #rrggbb » -> COLORREF Windows (0x00BBGGRR)."""
+    c = couleur.lstrip("#")
+    r, g, b = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+    return r | (g << 8) | (b << 16)
+
+
+def barre_titre(racine, sombre, th=None):
+    """Windows : barre de titre aux couleurs du thème (Windows 11 : fond, texte et bord ; Windows 10 : clair ou
+    sombre seulement), coins arrondis. Sans effet ailleurs."""
     if not sys.platform.startswith("win"):
         return
+    th = th or _THEME_FENETRES
     try:
         import ctypes
         racine.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(racine.winfo_id())
-        valeur = ctypes.c_int(1 if sombre else 0)
+        dwm = ctypes.windll.dwmapi
+
+        def poser(attribut, nombre):
+            valeur = ctypes.c_int(nombre)
+            return dwm.DwmSetWindowAttribute(hwnd, attribut, ctypes.byref(valeur), ctypes.sizeof(valeur))
         for attribut in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (selon la version de Windows)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribut, ctypes.byref(valeur), ctypes.sizeof(valeur))
-    except Exception:  # noqa: BLE001
+            poser(attribut, 1 if sombre else 0)
+        if th is not None:
+            poser(35, _colorref(th.carte))    # DWMWA_CAPTION_COLOR : même fond que la colonne et les cartes
+            poser(36, _colorref(th.texte))    # DWMWA_TEXT_COLOR
+            poser(34, _colorref(th.bordure))  # DWMWA_BORDER_COLOR
+        poser(33, 2)  # DWMWA_WINDOW_CORNER_PREFERENCE : coins arrondis
+    except Exception:  # noqa: BLE001 — Windows ancien : barre d'origine
+        pass
+
+
+def icone_fenetres(racine):
+    """Icône de Liasse (au lieu de la plume de Tk) pour la fenêtre et toutes celles qui s'ouvriront ensuite."""
+    try:
+        from PIL import Image, ImageTk
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        with Image.open(base / "icone.ico") as ico:
+            tailles = sorted(ico.info.get("sizes") or [ico.size])
+            images = []
+            for t in [t for t in tailles if t[0] in (16, 32, 48, 64)] or tailles[-1:]:
+                ico.size = t
+                images.append(ImageTk.PhotoImage(ico.convert("RGBA").copy(), master=racine))
+        racine.iconphoto(True, *reversed(images))
+        racine._icones_liasse = images  # gardées (sinon effacées par le ramasse-miettes)
+    except Exception:  # noqa: BLE001 — icône absente : celle de Tk
         pass
 
 
@@ -386,9 +424,14 @@ class Application:
         from version import NUMERO
         self.numero = NUMERO
         self.racine.title(f"Liasse {NUMERO}")
+        icone_fenetres(self.racine)
         echelle.adapter(self.racine)
         self.reglages = theme.charger()
         self.th = theme.Theme(self.reglages, self.racine)
+        global _THEME_FENETRES
+        _THEME_FENETRES = self.th
+        # chaque fenêtre qui s'ouvre (options, boîtes du lecteur PDF…) prend la barre de titre du thème
+        self.racine.bind_class("Toplevel", "<Map>", self._habiller_fenetre, add="+")
         self.racine.minsize(px(1000), px(640))
         self.premier_plan = tk.BooleanVar(value=False)
         self.racine.geometry(self.geometrie_initiale())
@@ -472,11 +515,20 @@ class Application:
     def styles(self):
         theme.appliquer_styles(self.racine, self.th)
 
+    def _habiller_fenetre(self, e):
+        w = e.widget
+        if getattr(w, "_barre_theme", None) is self.th:
+            return
+        w._barre_theme = self.th
+        barre_titre(w, self.th.sombre, self.th)
+
     def appliquer_apparence(self):
         """Réglages modifiés : toute la fenêtre est redessinée avec le nouveau thème."""
         theme.enregistrer(self.reglages)
         theme._cache.clear()
         self.th = theme.Theme(self.reglages, self.racine)
+        global _THEME_FENETRES
+        _THEME_FENETRES = self.th
         if self.espace is not None:
             for d in self.espace.affichage:  # rouverts par le nouvel écran
                 d.close()
@@ -500,7 +552,7 @@ class Application:
     def construire(self, rejouer=False):
         th = self.th
         self.racine.configure(bg=th.fond)
-        barre_titre(self.racine, th.sombre)
+        barre_titre(self.racine, th.sombre, th)
         self.styles()
         mode, self.onglet_actif = self.onglet_actif, "pdf"
 
@@ -590,7 +642,7 @@ class Application:
         f.configure(bg=th.fond)
         f.transient(self.racine)
         f.resizable(False, False)
-        barre_titre(f, th.sombre)
+        barre_titre(f, th.sombre, th)
         carte = Carte(f, th, marge=10)
         carte.pack(fill="both", expand=True, padx=px(8), pady=px(8))
         tk.Label(carte.interieur, text="Options de détection", bg=th.carte, fg=th.texte, font=th.f(12, "bold"),
@@ -1517,7 +1569,7 @@ class Application:
         p.configure(bg=th.fond)
         p.transient(self.racine)
         p.resizable(False, True)
-        barre_titre(p, th.sombre)
+        barre_titre(p, th.sombre, th)
         if position:
             p.geometry(position)
         else:
@@ -1561,10 +1613,12 @@ class Application:
                                                         ("<MouseWheel>", "<Button-4>", "<Button-5>")])
         parent_panneau = p
         p = contenu
+        sections = []  # (nom court, carte) : raccourcis en haut du panneau
 
-        def section(titre, sous=None):
+        def section(titre, sous=None, court=None):
             c = Carte(p, th, marge=8)
             c.pack(fill="x", padx=px(6), pady=(px(2), 0))
+            sections.append((court or titre, c))
             tk.Label(c.interieur, text=titre, bg=th.carte, fg=th.texte, font=th.f(11, "bold"),
                      anchor="w").pack(fill="x")
             if sous:
@@ -1609,7 +1663,7 @@ class Application:
                      aide="« " + theme.AMBIANCES[theme.AMBIANCE_SOMBRE_AUTO]["nom"]
                           + " » quand l’ordinateur est en sombre.").pack(fill="x", pady=(px(2), 0))
 
-        s = section("Couleur principale", "Boutons, sélections et mises en avant.")
+        s = section("Couleur principale", "Boutons, sélections et mises en avant.", court="Couleur")
         grille = tk.Frame(s, bg=th.carte)
         grille.pack(anchor="w")
         self._pastilles = []
@@ -1681,6 +1735,71 @@ class Application:
             self.appliquer_apparence()
         Bouton(bas, th, "Fermer", parent_panneau.destroy, "plein").pack(side="right")
         Bouton(bas, th, "Rétablir l’apparence d’origine", retablir, "fantome", petit=True).pack(side="left")
+        self._navigation_panneau(parent_panneau, toile, contenu, defil, sections)
+
+    def _navigation_panneau(self, fenetre, toile, contenu, defil, sections):
+        """Panneau défilant : raccourcis vers chaque partie en haut (la partie visible est mise en avant), et une
+        pastille « plus bas » tant qu'il reste des réglages sous le bord de la fenêtre."""
+        th = self.th
+        barre = tk.Frame(fenetre, bg=th.fond)
+        barre.pack(side="top", fill="x", before=defil)
+        rangee = tk.Frame(barre, bg=th.fond)
+        rangee.pack(fill="x", padx=px(12), pady=(px(8), px(6)))
+        tk.Frame(barre, bg=th.bordure, height=1).pack(fill="x")
+        puces = []
+        visee = {"carte": None}  # partie choisie par un raccourci (reste en avant tant qu'elle est visible)
+
+        def aller(carte):
+            hauteur = max(contenu.winfo_height(), 1)
+            visee["carte"] = carte
+            toile.yview_moveto(max(0.0, (carte.winfo_y() - px(4)) / hauteur))
+            suivre()
+
+        for nom, carte in sections:
+            puce = tk.Label(rangee, text=nom, bg=th.carte, fg=th.discret, font=th.f(9), padx=px(9), pady=px(3),
+                            cursor="hand2", highlightthickness=1, highlightbackground=th.bordure)
+            puce.pack(side="left", padx=(0, px(5)), pady=(0, px(4)))
+            puce.bind("<Button-1>", lambda e, c=carte: aller(c))
+            puces.append((puce, carte))
+
+        plus = tk.Label(fenetre, text="▾  Plus de réglages plus bas", bg=th.accent, fg=th.sur_accent,
+                        font=th.f(9, "bold"), padx=px(12), pady=px(4), cursor="hand2")
+        plus.bind("<Button-1>", lambda e: toile.yview_scroll(1, "pages"))
+
+        def suivre(*_):
+            try:
+                haut, bas = toile.yview()
+            except tk.TclError:
+                return
+            # partie visible : la dernière dont le haut est passé sous le haut de la fenêtre
+            y = haut * max(contenu.winfo_height(), 1) + px(30)
+            actuelle = puces[0][0] if puces else None
+            for puce, carte in puces:
+                if carte.winfo_y() <= y:
+                    actuelle = puce
+            if puces and bas >= 0.995:  # tout en bas : la dernière partie
+                actuelle = puces[-1][0]
+            haut_vu, bas_vu = haut * contenu.winfo_height(), bas * contenu.winfo_height()
+            for puce, carte in puces:
+                if carte is visee["carte"] and haut_vu - 2 <= carte.winfo_y() < bas_vu:
+                    actuelle = puce
+            for puce, _carte in puces:
+                choisie = puce is actuelle
+                puce.configure(bg=th.accent_doux if choisie else th.carte, fg=th.accent if choisie else th.discret,
+                               highlightbackground=th.accent if choisie else th.bordure,
+                               font=th.f(9, "bold") if choisie else th.f(9))
+            if bas < 0.995:
+                plus.place(in_=toile, relx=0.5, rely=1.0, anchor="s", y=-px(10))
+                plus.lift()
+            else:
+                plus.place_forget()
+
+        def defilement(premier, dernier):
+            defil.set(premier, dernier)
+            suivre()
+        toile.configure(yscrollcommand=defilement)
+        toile.bind("<Configure>", lambda e: toile.after_idle(suivre), add="+")
+        fenetre.after(200, suivre)
 
     def lancer(self):
         self.racine.mainloop()
