@@ -647,9 +647,9 @@ def autotest(args):
                 bilan_d = []
                 for pg in rd:
                     mots = pg.get_text("words")
-                    lignes = sorted((round(w[1]), w[4]) for w in mots if w[4] == "Ligne")
+                    rangees = sorted((round(w[1]), w[4]) for w in mots if w[4] == "Ligne")
                     numeros = [int(w[4]) for w in mots if w[4].isdigit() and w[1] < 780]
-                    bilan_d.append((round(pg.rect.height), len(lignes), lignes[0][0] if lignes else None,
+                    bilan_d.append((round(pg.rect.height), len(rangees), rangees[0][0] if rangees else None,
                                     any(w[4] == "Cabinet" for w in mots), any(w[4] == "Page" for w in mots), numeros[:1]))
                 rd.close()
                 if (len(bilan_d) == 2 and bilan_d[0][:2] == (842, 7) and bilan_d[1][:2] == (842, 13)
