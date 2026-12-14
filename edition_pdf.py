@@ -1023,6 +1023,67 @@ class DocumentPDF:
             raise ValueError("choisissez un endroit dans la page")
         self._morceaux(n, [(0, 0, (0, y)), (0, y + hauteur, (y, h))], [h + hauteur])
 
+    def _gabarit(self, n):
+        """Bandes fixes de la page n : (bas de l'en-tête, haut du corps, haut du pied de page, lignes [(haut, bas)]).
+        En-tête = ce qui est dessiné dans le haut (12 %) de la page, pied = dans le bas (12 %) ; 0 / h sans eux."""
+        page = self.doc[n]
+        r = page.rect
+        h = r.height
+        boites = []
+        try:
+            for _genre, b in page.get_bboxlog():
+                b = pymupdf.Rect(b) & r
+                # fond de page (aplat ou image pleine page) : n'est ni un en-tête ni du contenu
+                if b.is_empty or b.width * b.height > 0.8 * r.width * r.height:
+                    continue
+                boites.append(b)
+        except Exception:  # noqa: BLE001 — ancienne version de PyMuPDF : blocs de texte seulement
+            boites = [pymupdf.Rect(b[:4]) for b in page.get_text("blocks")]
+        if not boites:
+            return 0.0, 0.0, h, []
+        # lignes : boîtes regroupées quand elles se chevauchent verticalement
+        bandes = []
+        for b in sorted(boites, key=lambda b: b.y0):
+            if bandes and b.y0 <= bandes[-1][1] + 1:
+                bandes[-1][1] = max(bandes[-1][1], b.y1)
+            else:
+                bandes.append([b.y0, b.y1])
+        ecarts = sorted(bandes[i + 1][0] - bandes[i][1] for i in range(len(bandes) - 1))
+        interligne = ecarts[len(ecarts) // 2] if ecarts else 0
+        seuil = max(1.6 * interligne, 14)
+        # en-tête : la première ligne, en haut de page et nettement séparée de la suite ; pied : idem en bas
+        haut_entete, pied = 0.0, h
+        if len(bandes) >= 2 and bandes[0][1] <= 0.12 * h and bandes[1][0] - bandes[0][1] >= seuil:
+            haut_entete = bandes[0][1]
+        if len(bandes) >= 2 and bandes[-1][0] >= 0.88 * h and bandes[-1][0] - bandes[-2][1] >= seuil:
+            pied = bandes[-1][0]
+        corps = [b0 for b0, b1 in bandes if b0 >= haut_entete and b1 <= pied and (b0, b1) != (0.0, haut_entete)]
+        corps = [c for c in corps if c > haut_entete or haut_entete == 0]
+        return haut_entete, min(corps, default=haut_entete), pied, bandes
+
+    def decaler_suite(self, n, y):
+        """Décale tout ce qui est sous la hauteur y sur une nouvelle page au même format (insérée après) : le bas de
+        la page n reste blanc pour écrire. En-tête et pied de page sont gardés sur les deux pages ; la suite
+        reprend en haut du corps de la nouvelle page, là où commençait le texte de la page d'origine."""
+        h = self.doc[n].rect.height
+        entete, corps, pied, lignes = self._gabarit(n)
+        if not max(entete, 4) < y < pied - 4:
+            raise ValueError("choisissez un endroit dans le corps de la page (entre l'en-tête et le pied de page)")
+        # clic au milieu d'une ligne : elle part entière (jamais coupée en deux)
+        for b0, b1 in lignes:
+            if b0 < y < b1 and b0 > max(entete, 4):
+                y = b0 - 0.5
+                break
+        # la première ligne décalée arrive exactement là où commençait le texte de la page d'origine
+        suivante = min((b0 for b0, _b1 in lignes if b0 >= y and b0 < pied), default=y)
+        haut = max(entete, min(corps - (suivante - y), y))
+        morceaux = [(0, 0, (0, y)), (1, haut, (y, pied))]
+        if entete > 0:
+            morceaux.append((1, 0, (0, entete)))
+        if pied < h:
+            morceaux += [(0, pied, (pied, h)), (1, pied, (pied, h))]
+        self._morceaux(n, morceaux, [h, h])
+
     # ---------------------------------------------------------------- formulaire façon Excel
 
     def _widgets(self):
@@ -1573,7 +1634,7 @@ class DocumentPDF:
 # ------------------------------------------------------------------ annuler : un état gardé avant chaque modification
 
 MODIFICATIONS = ("remplacer", "remplacer_bloc", "ecrire_bloc", "deplacer_bloc", "pivoter", "supprimer_page", "deplacer_page", "ajouter_pdf", "copier_page_de",
-                 "page_blanche", "fractionner", "inserer_espace", "ajouter_champ", "changer_valeur", "modifier_champ",
+                 "page_blanche", "fractionner", "inserer_espace", "decaler_suite", "ajouter_champ", "changer_valeur", "modifier_champ",
                  "supprimer_champ", "ajouter_note", "surligner", "texte_libre", "modifier_annotation",
                  "supprimer_annotation", "rendre_cherchable", "marquer_texte", "marquer_selection", "ajouter_dessin", "ajouter_forme",
                  "ajouter_tampon", "ajouter_image", "deplacer_annotation", "redimensionner_annotation",

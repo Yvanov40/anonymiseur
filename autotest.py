@@ -627,6 +627,42 @@ def autotest(args):
             except Exception:  # noqa: BLE001
                 ok = False
                 note("ÉCHEC lecteur PDF (organiser) :\n" + traceback.format_exc())
+            # suite décalée sur une nouvelle page : bas laissé blanc, en-tête et pied gardés, ligne jamais coupée
+            try:
+                dd = pymupdf.open()
+                pg = dd.new_page()
+                pg.insert_text((60, 40), "Cabinet DURAND - en-tete", fontsize=10)
+                for i in range(20):
+                    pg.insert_text((60, 90 + i * 24), f"Ligne {i + 1} du bail de Paul VERNET", fontsize=11)
+                pg.insert_text((280, 815), "Page 1", fontsize=9)
+                dd.save(dp / "decaler.pdf")
+                dd.close()
+                ed = E.DocumentPDF(dp / "decaler.pdf")
+                ed.decaler_suite(0, 90 + 7 * 24 - 2)  # clic au milieu de la ligne 8
+                ed.enregistrer(dp / "decaler_ok.pdf")
+                ed.annuler()
+                retour = len(ed)
+                ed.fermer()
+                rd = pymupdf.open(dp / "decaler_ok.pdf")
+                bilan_d = []
+                for pg in rd:
+                    mots = pg.get_text("words")
+                    lignes = sorted((round(w[1]), w[4]) for w in mots if w[4] == "Ligne")
+                    numeros = [int(w[4]) for w in mots if w[4].isdigit() and w[1] < 780]
+                    bilan_d.append((round(pg.rect.height), len(lignes), lignes[0][0] if lignes else None,
+                                    any(w[4] == "Cabinet" for w in mots), any(w[4] == "Page" for w in mots), numeros[:1]))
+                rd.close()
+                if (len(bilan_d) == 2 and bilan_d[0][:2] == (842, 7) and bilan_d[1][:2] == (842, 13)
+                        and bilan_d[0][2] == bilan_d[1][2] and all(b[3] and b[4] for b in bilan_d)
+                        and bilan_d[1][5] == [8] and retour == 1):
+                    note("OK     lecteur PDF : suite décalée sur une nouvelle page au même format (en-tête et pied gardés, "
+                         "ligne entière, annuler)")
+                else:
+                    ok = False
+                    note(f"ÉCHEC suite décalée : {bilan_d} retour={retour}")
+            except Exception:  # noqa: BLE001
+                ok = False
+                note("ÉCHEC suite décalée :\n" + traceback.format_exc())
             # formulaire façon Excel : cases nommées, VRAI/FAUX, formules SI/SOMME, renommage, script PDF
             try:
                 ef = E.DocumentPDF(dp / "numerique.pdf")

@@ -1097,6 +1097,15 @@ class LecteurPDF(tk.Frame):
             return
         self.apres_modification(message=message + " — l’outil « Ajouter du texte » permet d’y écrire")
 
+    def decaler_suite(self, n, y):
+        try:
+            self.pdf.decaler_suite(n, y)
+        except ValueError as e:
+            self.statut(f"✗ {e}")
+            return
+        self.apres_modification(message=f"Suite de la page {n + 1} décalée sur une nouvelle page {n + 2} (même format, "
+                                        "en-tête et pied gardés) — l’outil « Ajouter du texte » permet d’écrire dans le blanc")
+
     def demander_pages(self, titre, info):
         from tkinter import simpledialog
         choix = simpledialog.askstring(titre, info, parent=self)
@@ -3002,6 +3011,7 @@ class LecteurPDF(tk.Frame):
         m.add_command(label="🔖 Ajouter un signet pour cette page…", command=lambda: self.ajouter_signet(n))
         m.add_separator()
         m.add_command(label="✂ Couper la page en deux à cette hauteur", command=lambda: self.fractionner(n, y))
+        m.add_command(label="⤵ Décaler la suite sur une nouvelle page (même format)", command=lambda: self.decaler_suite(n, y))
         for cm in (2, 5, 10):
             m.add_command(label=f"Ouvrir un espace de {cm} cm ici (pour écrire)",
                           command=lambda c=cm: self.fractionner(n, y, c / 2.54 * 72))
@@ -3014,6 +3024,7 @@ class LecteurPDF(tk.Frame):
         n, _x, y = point
         m = self._menu()
         m.add_command(label="✂ Couper la page en deux ici", command=lambda: self.fractionner(n, y))
+        m.add_command(label="⤵ Décaler la suite sur une nouvelle page (même format)", command=lambda: self.decaler_suite(n, y))
         for cm in (2, 5, 10):
             m.add_command(label=f"Ouvrir un espace de {cm} cm ici (pour écrire)",
                           command=lambda c=cm: self.fractionner(n, y, c / 2.54 * 72))
