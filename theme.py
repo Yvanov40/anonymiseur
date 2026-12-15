@@ -250,6 +250,7 @@ class Theme:
 # ------------------------------------------------------------------ dessin (Pillow)
 
 _cache = {}
+_gabarits = {}  # petits modèles de cartes, jamais vidés (quelques Ko chacun)
 SUR = 3  # suréchantillonnage : contours bien lisses
 
 
@@ -264,9 +265,30 @@ def _rect_arrondi(taille, rayon, couleur, bord=None, epaisseur=1):
     return img.resize((l, h), Image.LANCZOS)
 
 
+def _etirer(img, l, h, k):
+    """Agrandit un gabarit en « 9 parts » : coins intacts, bandes centrales d'un pixel étirées."""
+    from PIL import Image
+    tl, th_ = img.size
+    if l > tl:
+        large = Image.new(img.mode, (l, th_))
+        large.paste(img.crop((0, 0, k, th_)), (0, 0))
+        large.paste(img.crop((k, 0, k + 1, th_)).resize((l - 2 * k, th_), Image.NEAREST), (k, 0))
+        large.paste(img.crop((tl - k, 0, tl, th_)), (l - k, 0))
+        img = large
+    if h > th_:
+        haut = Image.new(img.mode, (l, h))
+        haut.paste(img.crop((0, 0, l, k)), (0, 0))
+        haut.paste(img.crop((0, k, l, k + 1)).resize((l, h - 2 * k), Image.NEAREST), (0, k))
+        haut.paste(img.crop((0, th_ - k, l, th_)), (0, h - k))
+        img = haut
+    return img
+
+
 def image_carte(l, h, th, couleur=None, fond=None, ombre=True, bord=True, rayon=None):
-    """Fond d'une carte : rectangle arrondi + ombre douce, posé sur la couleur du parent."""
-    from PIL import Image, ImageFilter
+    """Fond d'une carte : rectangle arrondi + ombre douce, posé sur la couleur du parent.
+
+    Le flou de l'ombre coûte cher sur une grande image : on dessine une seule fois un petit
+    gabarit par style, puis chaque taille s'obtient en étirant ses bandes centrales."""
     couleur = couleur or th.carte
     fond = fond or th.fond
     rayon = px(th.rayon if rayon is None else rayon)
@@ -275,6 +297,23 @@ def image_carte(l, h, th, couleur=None, fond=None, ombre=True, bord=True, rayon=
     if cle in _cache:
         return _cache[cle]
     m = marge_ombre(th) if ombre else 0
+    k = m + rayon + (3 * px(7) + px(3) if ombre else 0) + 3
+    if l > 2 * k + 1 or h > 2 * k + 1:
+        gl, gh = min(l, 2 * k + 1), min(h, 2 * k + 1)
+        cg = ("gabarit", gl, gh) + cle[3:]
+        if cg not in _gabarits:
+            _gabarits[cg] = _dessiner_carte(gl, gh, th, couleur, fond, ombre, bord, rayon, m)
+        resultat = _etirer(_gabarits[cg], l, h, k)
+    else:
+        resultat = _dessiner_carte(l, h, th, couleur, fond, ombre, bord, rayon, m)
+    if len(_cache) > 300:
+        _cache.clear()
+    _cache[cle] = resultat
+    return resultat
+
+
+def _dessiner_carte(l, h, th, couleur, fond, ombre, bord, rayon, m):
+    from PIL import Image, ImageFilter
     img = Image.new("RGBA", (l, h), rvb(fond) + (255,))
     if ombre and l > 2 * m and h > 2 * m:
         flou = px(7)
@@ -286,11 +325,7 @@ def image_carte(l, h, th, couleur=None, fond=None, ombre=True, bord=True, rayon=
     if l > 2 * m and h > 2 * m:
         bordure = rvb(th.bordure) + (255,) if bord else None
         img.alpha_composite(_rect_arrondi((l - 2 * m, h - 2 * m), rayon, rvb(couleur) + (255,), bordure), (m, m))
-    resultat = img.convert("RGB")
-    if len(_cache) > 300:
-        _cache.clear()
-    _cache[cle] = resultat
-    return resultat
+    return img.convert("RGB")
 
 
 def marge_ombre(th):
