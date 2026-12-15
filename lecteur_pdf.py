@@ -384,30 +384,65 @@ class LecteurPDF(tk.Frame):
             pass
 
     def construire_palette(self, parent):
-        """Palette verticale des outils (icônes, bulle d'aide au survol) et choix de la couleur."""
+        """Palette verticale des outils (icônes, bulle d'aide au survol) et choix de la couleur.
+        Quand la fenêtre est trop basse, les outils passent sur plusieurs colonnes : aucun n'est caché."""
         th = self.th
         self.palette = tk.Frame(parent, bg=th.carte)
         self.palette.pack(side="left", fill="y", padx=(0, px(6)))
         self.boutons_outils = {}
+        self._elements_palette = []  # (widget, est_separateur)
         separations = {"surligner", "note", "dessin", "tampon", "fractionner"}
+
+        def separateur():
+            self._elements_palette.append((tk.Frame(self.palette, bg=th.bordure, height=1), True))
+
         for cle, libelle in OUTILS:
             if cle in separations:
-                tk.Frame(self.palette, bg=th.bordure, height=1).pack(fill="x", pady=px(3), padx=px(4))
+                separateur()
             b = tk.Label(self.palette, image=icones.icone(cle, th.texte, px(18)), bg=th.carte, cursor="hand2",
                          width=px(30), height=px(28))
-            b.pack(pady=px(1), padx=px(3))
             b.bind("<Button-1>", lambda e=None, c=cle: self.choisir_outil(c))
             b.bind("<Enter>", lambda e=None, c=cle: self._survol_outil(c, True), add="+")
             b.bind("<Leave>", lambda e=None, c=cle: self._survol_outil(c, False), add="+")
             Infobulle(b, libelle, th)
             self.boutons_outils[cle] = b
-        tk.Frame(self.palette, bg=th.bordure, height=1).pack(fill="x", pady=px(3), padx=px(4))
+            self._elements_palette.append((b, False))
+        separateur()
         self.pastille = tk.Canvas(self.palette, width=px(26), height=px(26), bg=th.carte, highlightthickness=0,
                                   cursor="hand2")
-        self.pastille.pack(pady=px(2))
+        self._elements_palette.append((self.pastille, False))
         self.pastille.bind("<Button-1>", self.menu_couleur)
         Infobulle(self.pastille, "Couleur et épaisseur de l’outil", th)
+        self._disposition_palette = None
+        self._ranger_palette(10 ** 6)
+        parent.bind("<Configure>", lambda e: self._ranger_palette(e.height), add="+")
         self._peindre_palette()
+
+    def _ranger_palette(self, hauteur):
+        """Range les outils en colonnes de la hauteur disponible (une seule si tout tient)."""
+        if hauteur <= 1:
+            return
+        hauteur = max(hauteur, px(80))
+        places, col, ligne, y = [], 0, 0, 0
+        for w, sep in self._elements_palette:
+            h = (1 + 2 * px(3)) if sep else (w.winfo_reqheight() + 2 * px(1))
+            if y and y + h > hauteur and not sep:
+                col, ligne, y = col + 1, 0, 0
+            if sep and y == 0:
+                places.append(None)  # pas de trait en haut d'une colonne
+                continue
+            places.append((ligne, col))
+            ligne, y = ligne + 1, y + h
+        if places == self._disposition_palette:
+            return
+        self._disposition_palette = places
+        for (w, sep), pl in zip(self._elements_palette, places):
+            if pl is None:
+                w.grid_forget()
+            elif sep:
+                w.grid(row=pl[0], column=pl[1], sticky="ew", pady=px(3), padx=px(4))
+            else:
+                w.grid(row=pl[0], column=pl[1], pady=px(1), padx=px(3))
 
     def _survol_outil(self, cle, dessus):
         b = self.boutons_outils.get(cle)

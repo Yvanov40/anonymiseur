@@ -1340,6 +1340,22 @@ def autotest(args):
                 lp.recherche.set("VERNIER")
                 lp.chercher()
                 lp.zoomer(1.2)
+                # fenêtre basse : tous les outils restent visibles (plusieurs colonnes)
+                fen = lp.winfo_toplevel()
+                geo = fen.geometry()
+                fen.geometry("1200x520")
+                fen.update()
+                bas = lp.palette.winfo_rooty() + lp.palette.master.winfo_height()
+                for w, sep in lp._elements_palette:
+                    if not sep and (not w.winfo_ismapped() or w.winfo_rooty() + w.winfo_height() > bas + 1):
+                        raise AssertionError("outil caché quand la fenêtre est basse")
+                if len({c[1] for c in lp._disposition_palette if c}) < 2:
+                    raise AssertionError("palette : pas de deuxième colonne quand la fenêtre est basse")
+                if os.environ.get("CAPTURE_PALETTE"):
+                    from PIL import ImageGrab
+                    ImageGrab.grab().save(os.environ["CAPTURE_PALETTE"])
+                fen.geometry(geo)
+                fen.update()
                 if not {"Fichier", "Pages", "Document", "Anonymiser"} <= set(app.onglets.groupes):
                     raise AssertionError("colonne des fonctions incomplète")
                 # colonne masquée puis rouverte, élargie ; menus soignés (récents, images) ouverts puis fermés
