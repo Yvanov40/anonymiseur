@@ -1345,12 +1345,15 @@ def autotest(args):
                 from theme import px
                 limite = px(300)
                 lp._ranger_palette(limite)
-                lp.palette.update_idletasks()
-                caches = [w for w, sep in lp._elements_palette
-                          if not sep and w.winfo_y() + w.winfo_reqheight() > limite + px(2)]
-                if caches or lp.palette.winfo_reqheight() > limite + px(2):
-                    raise AssertionError(f"outil caché quand la fenêtre est basse ({len(caches)} ; "
-                                         f"palette {lp.palette.winfo_reqheight()} px pour {limite} px)")
+                hauteurs = {}
+                for (w, sep), pl in zip(lp._elements_palette, lp._disposition_palette):
+                    if pl:
+                        h = (1 + 2 * px(3)) if sep else (w.winfo_reqheight() + 2 * px(1))
+                        hauteurs[pl[1]] = hauteurs.get(pl[1], 0) + h
+                    elif not sep:
+                        raise AssertionError("outil retiré de la palette")
+                if max(hauteurs.values()) > limite:
+                    raise AssertionError(f"outil caché quand la fenêtre est basse (colonnes {hauteurs} pour {limite} px)")
                 if len({c[1] for c in lp._disposition_palette if c}) < 2:
                     raise AssertionError("palette : pas de deuxième colonne quand la fenêtre est basse")
                 if os.environ.get("CAPTURE_PALETTE"):
