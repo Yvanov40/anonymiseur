@@ -1584,10 +1584,23 @@ class DocumentPDF:
         else:
             page = self.doc[n]
             couleur = couleur_autour(page, rect)
-            page.add_redact_annot(rect, fill=couleur)
-            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
-                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
-                                  text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            # seules les lettres dont le milieu est dans la zone partent (pas la ligne voisine qu'elle effleure)
+            lettres = 0
+            for bloc in page.get_text("rawdict").get("blocks", []):
+                for ligne in bloc.get("lines", []):
+                    for span in ligne.get("spans", []):
+                        for c in span.get("chars", []):
+                            b = pymupdf.Rect(c["bbox"])
+                            if rect.contains(pymupdf.Point((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)):
+                                marge = b.width * 0.2
+                                page.add_redact_annot(b + (marge, b.height * 0.2, -marge, -b.height * 0.2),
+                                                      fill=False)
+                                lettres += 1
+            if lettres:
+                page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                                      graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                                      text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+            page.draw_rect(rect, color=None, fill=couleur, overlay=True)  # dessins et images : fond refait par-dessus
         self._lignes.pop(n, None)
         self._mots.pop(n, None)
         self.modifie = True
