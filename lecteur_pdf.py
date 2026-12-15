@@ -26,7 +26,8 @@ OUTILS = [("lire", "Lire, sélectionner et copier le texte"), ("texte", "Modifie
           ("surligner", "Surligner"), ("souligner", "Souligner"), ("barrer", "Barrer"), ("note", "Note"),
           ("ecrire", "Ajouter du texte"), ("dessin", "Dessiner à main levée"), ("cadre", "Cadre"),
           ("cercle", "Cercle"), ("fleche", "Flèche"), ("tampon", "Tampon"), ("signer", "Signature ou image"),
-          ("fractionner", "Fractionner la page"), ("formulaire", "Formulaire")]
+          ("gomme", "Gomme (efface en refaisant le fond)"), ("fractionner", "Fractionner la page"),
+          ("formulaire", "Formulaire")]
 AIDE_OUTILS = {
     "lire": "Lecture. Glissez sur le texte pour le sélectionner (Ctrl+C pour copier, clic droit pour surligner…), "
             "glissez un commentaire, un tampon ou une signature pour le déplacer.",
@@ -43,6 +44,8 @@ AIDE_OUTILS = {
     "fleche": "Glissez du début à la pointe de la flèche.",
     "tampon": "Cliquez où poser le tampon (Approuvé, Payé, Reçu le…). Glissez un tampon pour le déplacer.",
     "signer": "Cliquez où poser votre signature (dessinée une fois, gardée pour la suite) ou une image.",
+    "gomme": "Glissez sur ce qu’il faut effacer : le fond est refait (papier du scan, couleur de la page autour), "
+             "sans rectangle blanc. Ctrl+Z pour annuler.",
     "fractionner": "Cliquez à la hauteur où couper la page en deux, ou où ouvrir un espace pour écrire.",
     "formulaire": "Dessinez une case (ou cliquez) : case à cocher VRAI/FAUX, cellule, ou formule comme dans Excel "
                   "(=SI(C1=0;SOMME(C2;C3);0)). Les noms (C1, C2…) s’affichent sur les cases.",
@@ -65,6 +68,7 @@ REDIMENSIONNABLES = ("Stamp", "FreeText", "Square", "Circle")
 MARQUAGES = ("Highlight", "Underline", "StrikeOut", "Squiggly")  # sur le texte : ni glissés ni cliqués
 RACCOURCIS = [(f"{CMD}O", "Ouvrir"), (f"{CMD}S / {CMD}Maj+S", "Enregistrer / Enregistrer sous"),
               (f"{CMD}P", "Imprimer"), (f"{CMD}W", "Fermer le PDF"), (f"{CMD}F, F3, Maj+F3", "Chercher, suivant, précédent"),
+              (f"{CMD}H", "Rechercher et remplacer dans tout le PDF"),
               (f"{CMD}Z / {CMD}Y", "Annuler / Rétablir"), (f"{CMD}C / {CMD}A", "Copier la sélection / tout le texte de la page"),
               (f"{CMD}+ / {CMD}− / {CMD}0", "Zoom / ajuster à la largeur (ou Ctrl + molette)"),
               ("Page préc. / Page suiv., ← →", "Page précédente / suivante"), ("Début / Fin", "Première / dernière page"),
@@ -566,6 +570,7 @@ class LecteurPDF(tk.Frame):
                 return None
             actions = {"o": self.choisir, "s": self.enregistrer_sous if maj else self.enregistrer,
                        "p": self.imprimer, "w": self.fermer_document, "f": self.focus_recherche,
+                       "h": self.rechercher_remplacer,
                        "z": self.retablir if maj else self.annuler, "y": self.retablir, "a": self.tout_selectionner,
                        "plus": lambda: self.zoomer(1.2), "equal": lambda: self.zoomer(1.2),
                        "kp_add": lambda: self.zoomer(1.2), "minus": lambda: self.zoomer(1 / 1.2),
@@ -1233,6 +1238,275 @@ class LecteurPDF(tk.Frame):
                 self.pdf.changer_proprietes(**changes)
                 self.apres_modification(page=-1, message="✓ Propriétés modifiées")
         self._boutons_fenetre(f, i, "Valider", valider)
+
+    # ------------------------------------------------------------ remplacer, numéroter, aligner, comparer, gommer
+
+    def _champ(self, parent, variable, largeur=34):
+        th = self.th
+        return tk.Entry(parent, textvariable=variable, width=largeur, bg=th.carte_haute, fg=th.texte, relief="flat",
+                        insertbackground=th.texte, font=th.f(10), highlightthickness=1,
+                        highlightbackground=th.bordure, highlightcolor=th.accent)
+
+    def _case(self, parent, texte, variable):
+        th = self.th
+        return tk.Checkbutton(parent, text=texte, variable=variable, bg=th.carte, fg=th.texte,
+                              selectcolor=th.carte_haute, activebackground=th.carte, font=th.f(9), bd=0,
+                              highlightthickness=0, anchor="w")
+
+    def rechercher_remplacer(self, cherche=None):
+        """Remplace un texte dans tout le document, chaque ligne gardant sa police (une seule étape à annuler)."""
+        if self.pdf is None:
+            return
+        th = self.th
+        f, i = self._fenetre("Rechercher et remplacer")
+        tk.Label(i, text="Rechercher et remplacer dans tout le document", bg=th.carte, fg=th.texte,
+                 font=th.f(12, "bold"), anchor="w").pack(fill="x")
+        tk.Label(i, text="Chaque ligne modifiée garde sa police, sa taille et sa couleur. Pages scannées : seulement "
+                         "celles déjà lues par OCR.", bg=th.carte, fg=th.discret, font=th.f(9), anchor="w",
+                 justify="left", wraplength=px(440)).pack(fill="x", pady=(0, px(8)))
+        grille = tk.Frame(i, bg=th.carte)
+        grille.pack(fill="x")
+        v_cherche = tk.StringVar(value=cherche if cherche is not None else self.recherche.get())
+        v_remplace = tk.StringVar()
+        casse = tk.BooleanVar(value=False)
+        for k, (libelle, v) in enumerate((("Rechercher :", v_cherche), ("Remplacer par :", v_remplace))):
+            tk.Label(grille, text=libelle, bg=th.carte, fg=th.texte, font=th.f(10), anchor="w").grid(
+                row=k, column=0, sticky="w", padx=(0, px(8)), pady=px(2))
+            champ = self._champ(grille, v)
+            champ.grid(row=k, column=1, sticky="we", pady=px(2), ipady=px(3))
+            if k == 0:
+                champ.focus_set()
+        self._case(i, "Respecter les majuscules", casse).pack(fill="x", pady=(px(6), 0))
+        compte = tk.Label(i, bg=th.carte, fg=th.discret, font=th.f(9), anchor="w")
+        compte.pack(fill="x", pady=(px(4), 0))
+
+        def compter(*_a):
+            try:
+                n = len(self.pdf.occurrences(v_cherche.get(), casse.get()))
+            except Exception:  # noqa: BLE001
+                n = 0
+            compte.configure(text=f"{n} ligne(s) contiennent ce texte" if v_cherche.get() else "")
+        v_cherche.trace_add("write", compter)
+        casse.trace_add("write", compter)
+        compter()
+
+        def valider():
+            if not v_cherche.get():
+                return
+            f.destroy()
+            self.configure(cursor="watch")
+            self.update_idletasks()
+            try:
+                total, non_lues = self.pdf.remplacer_partout(v_cherche.get(), v_remplace.get(), casse.get())
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror("Rechercher et remplacer", f"Remplacement impossible : {e}", parent=self)
+                return
+            finally:
+                self.configure(cursor="")
+            reste = f" ; {non_lues} page(s) scannée(s) pas encore lue(s) par OCR" if non_lues else ""
+            self.apres_modification(page=None, message=f"✓ {total} remplacement(s){reste} — {CMD}Z pour tout annuler")
+        self._boutons_fenetre(f, i, "Tout remplacer", valider)
+        self._remplacement = {"fenetre": f, "cherche": v_cherche, "remplace": v_remplace, "valider": valider,
+                              "compte": compte}  # pour l'autotest
+
+    def numeroter_pages(self):
+        """Tampon sur chaque page : numéro de page, de pièce, date, au choix (bas ou haut, gauche à droite)."""
+        if self.pdf is None:
+            return
+        th = self.th
+        f, i = self._fenetre("Numéroter les pages")
+        tk.Label(i, text="Numéroter les pages / tamponner une pièce", bg=th.carte, fg=th.texte,
+                 font=th.f(12, "bold"), anchor="w").pack(fill="x")
+        tk.Label(i, text="{page}, {total}, {piece} et {date} sont remplacés sur chaque page.", bg=th.carte,
+                 fg=th.discret, font=th.f(9), anchor="w").pack(fill="x", pady=(0, px(8)))
+        grille = tk.Frame(i, bg=th.carte)
+        grille.pack(fill="x")
+        modeles = ["Page {page}/{total}", "Pièce n°{piece} - page {page}/{total}", "{page}", "- {page} -",
+                   "Pièce n°{piece}", "Copie du {date} - page {page}/{total}"]
+        v_modele = tk.StringVar(value=modeles[1])
+        v_piece = tk.StringVar(value="1")
+        v_debut = tk.StringVar(value="1")
+        v_position = tk.StringVar(value="bas droite")
+        v_pages = tk.StringVar(value="")
+        lignes = (("Texte :", ttk.Combobox(grille, textvariable=v_modele, values=modeles, width=36)),
+                  ("N° de pièce :", self._champ(grille, v_piece, 8)),
+                  ("Première page numérotée :", self._champ(grille, v_debut, 8)),
+                  ("Position :", ttk.Combobox(grille, textvariable=v_position, values=list(E.POSITIONS_TAMPON),
+                                              state="readonly", width=16)),
+                  ("Pages (vide = toutes) :", self._champ(grille, v_pages, 16)))
+        for k, (libelle, champ) in enumerate(lignes):
+            tk.Label(grille, text=libelle, bg=th.carte, fg=th.texte, font=th.f(10), anchor="w").grid(
+                row=k, column=0, sticky="w", padx=(0, px(8)), pady=px(2))
+            champ.grid(row=k, column=1, sticky="w", pady=px(2), ipady=px(2))
+        apercu = tk.Label(i, bg=th.carte, fg=th.accent, font=th.f(10, "bold"), anchor="w")
+        apercu.pack(fill="x", pady=(px(8), 0))
+
+        def texte_modele():
+            return v_modele.get().replace("{piece}", v_piece.get().strip())
+
+        def montrer(*_a):
+            try:
+                apercu.configure(text="Aperçu : " + texte_modele().format(page=1, total=len(self.pdf), piece="",
+                                                                           date="15/12/2026"))
+            except (KeyError, ValueError, IndexError):
+                apercu.configure(text="Modèle à corriger (accolades)")
+        for v in (v_modele, v_piece):
+            v.trace_add("write", montrer)
+        montrer()
+
+        def valider():
+            try:
+                pages = sorted({p - 1 for p in E.pages_tapees(v_pages.get()) if 1 <= p <= len(self.pdf)}) \
+                    if v_pages.get().strip() else None
+                debut = int(v_debut.get() or 1)
+                texte_modele().format(page=1, total=1, piece="", date="")
+            except Exception as e:  # noqa: BLE001
+                messagebox.showinfo("Numéroter les pages", f"Réglage à corriger : {e}", parent=f)
+                return
+            f.destroy()
+            n = self.pdf.numeroter(texte_modele(), v_position.get(), debut, pages)
+            self.apres_modification(page=None, message=f"✓ {n} page(s) tamponnée(s) — {CMD}Z pour annuler")
+        self._boutons_fenetre(f, i, "Tamponner", valider)
+        self._numerotation = {"fenetre": f, "modele": v_modele, "piece": v_piece, "position": v_position,
+                              "valider": valider}  # pour l'autotest
+
+    def fenetre_aligner(self, n=None):
+        """Aligne (gauche, centre, droite, haut) ou répartit verticalement les blocs de texte choisis d'une page."""
+        if self.pdf is None:
+            return
+        n = self.page_courante() if n is None else n
+        th = self.th
+        try:
+            blocs = self.pdf.blocs(n)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Aligner des blocs", f"Blocs illisibles : {e}", parent=self)
+            return
+        if len(blocs) < 2:
+            self.statut("Il faut au moins deux blocs de texte sur la page pour les aligner.")
+            return
+        f, i = self._fenetre("Aligner des blocs")
+        tk.Label(i, text=f"Aligner des blocs  ·  page {n + 1}", bg=th.carte, fg=th.texte, font=th.f(12, "bold"),
+                 anchor="w").pack(fill="x")
+        tk.Label(i, text="Cochez les blocs, puis choisissez l’alignement. Puces, soulignements et fonds suivent "
+                         "leur texte.", bg=th.carte, fg=th.discret, font=th.f(9), anchor="w", justify="left",
+                 wraplength=px(440)).pack(fill="x", pady=(0, px(6)))
+        cadre = tk.Frame(i, bg=th.carte)
+        cadre.pack(fill="both", expand=True)
+        toile = tk.Canvas(cadre, bg=th.carte, highlightthickness=0, height=px(220), width=px(440))
+        defil = ttk.Scrollbar(cadre, command=toile.yview)
+        toile.configure(yscrollcommand=defil.set)
+        defil.pack(side="right", fill="y")
+        toile.pack(side="left", fill="both", expand=True)
+        liste = tk.Frame(toile, bg=th.carte)
+        toile.create_window(0, 0, window=liste, anchor="nw")
+        choix = []
+        for b in blocs:
+            v = tk.BooleanVar(value=False)
+            extrait = " ".join(b.texte.split())[:60]
+            self._case(liste, f"{extrait}{'…' if len(b.texte) > 60 else ''}", v).pack(fill="x")
+            choix.append((v, tuple(b.rect)))
+        liste.bind("<Configure>", lambda e: toile.configure(scrollregion=toile.bbox("all")))
+        tout = tk.BooleanVar(value=False)
+        self._case(i, "Tout cocher", tout).pack(fill="x", pady=(px(4), 0))
+        tout.trace_add("write", lambda *_a: [v.set(tout.get()) for v, _r in choix])
+        boutons = tk.Frame(i, bg=th.carte)
+        boutons.pack(fill="x", pady=(px(8), 0))
+
+        def aligner(mode):
+            rects = [r for v, r in choix if v.get()]
+            if len(rects) < 2:
+                messagebox.showinfo("Aligner des blocs", "Cochez au moins deux blocs.", parent=f)
+                return
+            f.destroy()
+            try:
+                bouges = self.pdf.aligner_blocs(n, rects, mode)
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror("Aligner des blocs", f"Alignement impossible : {e}", parent=self)
+                return
+            self.apres_modification(page=n, message=f"✓ {bouges} bloc(s) déplacé(s) — {CMD}Z pour annuler")
+        for texte, mode in (("⇤ À gauche", "gauche"), ("↔ Centrés", "centre"), ("⇥ À droite", "droite"),
+                            ("⤒ En haut", "haut"), ("☰ Répartir", "repartir")):
+            Bouton(boutons, th, texte, lambda m=mode: aligner(m), "neutre", petit=True).pack(side="left",
+                                                                                          padx=(0, px(4)))
+        Bouton(boutons, th, "Fermer", f.destroy, "fantome", petit=True).pack(side="right")
+        f.update_idletasks()
+        f.geometry(f"+{self.winfo_rootx() + px(200)}+{self.winfo_rooty() + px(120)}")
+        self._alignement = {"fenetre": f, "choix": choix, "aligner": aligner}  # pour l'autotest
+
+    def comparer_pdf(self, autre=None):
+        """Compare le document affiché à un autre (ouvert ou choisi) : un PDF côte à côte, mots enlevés en rouge,
+        ajoutés en vert, s'ouvre dans Liasse."""
+        if self.pdf is None:
+            return
+        th = self.th
+        autres = [d for d in self.documents if d is not self.pdf]
+        if autre is None:
+            f, i = self._fenetre("Comparer deux PDF")
+            tk.Label(i, text=f"Comparer « {self.pdf.titre}.pdf » avec…", bg=th.carte, fg=th.texte,
+                     font=th.f(12, "bold"), anchor="w").pack(fill="x", pady=(0, px(6)))
+            liste = tk.Listbox(i, height=6, width=44, bg=th.carte_haute, fg=th.texte, relief="flat",
+                               highlightthickness=1, highlightbackground=th.bordure, highlightcolor=th.accent,
+                               selectbackground=th.accent_doux, selectforeground=th.texte, activestyle="none",
+                               font=th.f(10), exportselection=False)
+            liste.pack(fill="both", expand=True)
+            for d in autres:
+                liste.insert("end", f"{d.titre}.pdf   ·  {len(d)} p.")
+            if autres:
+                liste.selection_set(0)
+
+            def fichier():
+                c = filedialog.askopenfilename(parent=f, title="PDF à comparer", filetypes=[("PDF", "*.pdf")])
+                if c:
+                    f.destroy()
+                    actuel = self.pdf
+                    self.ouvrir(c)
+                    d = next((d for d in self.documents if Path(d.chemin).resolve() == Path(c).resolve()), None)
+                    if d is not None and d is not actuel:
+                        self.activer(actuel, 0)
+                        self.comparer_pdf(d)
+            Bouton(i, th, "＋  Choisir un autre PDF…", fichier, "neutre", petit=True).pack(anchor="w",
+                                                                                      pady=(px(6), 0))
+
+            def valider():
+                sel = liste.curselection()
+                if not sel:
+                    return
+                f.destroy()
+                self.comparer_pdf(autres[sel[0]])
+            self._boutons_fenetre(f, i, "Comparer", valider)
+            return
+        import conversion_pdf
+        sortie = conversion_pdf.dossier_temporaire() / E.nom_de_fichier(f"Comparaison {self.pdf.titre} - {autre.titre}.pdf")
+        self.configure(cursor="watch")
+        self.update_idletasks()
+        try:
+            enleves, ajoutes, pages = E.comparer(self.pdf, autre, sortie, self.pdf.titre, autre.titre)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Comparer deux PDF", f"Comparaison impossible : {e}", parent=self)
+            return None
+        finally:
+            self.configure(cursor="")
+        d = self.ouvrir_nouveau(sortie, sortie.stem, self.dossier_de(self.pdf))
+        if not enleves and not ajoutes:
+            self.statut("✓ Aucune différence de texte entre les deux documents.")
+        else:
+            self.statut(f"✓ {enleves} mot(s) enlevé(s) en rouge, {ajoutes} ajouté(s) en vert, sur "
+                        f"{len(pages)} page(s) : " + ", ".join(str(p + 1) for p in pages[:12]))
+        return d
+
+    def gommer(self, n, rect):
+        if rect[2] - rect[0] < 2 or rect[3] - rect[1] < 2:
+            return
+        self.configure(cursor="watch")
+        self.update_idletasks()
+        try:
+            self.pdf.gommer(n, rect)
+        except Exception as e:  # noqa: BLE001
+            self.statut(f"Gomme : {e}")
+            return
+        finally:
+            self.configure(cursor="")
+        self.apres_modification(page=n, message=f"✓ Zone effacée, fond refait — {CMD}Z pour annuler")
 
     def _nom_sortie(self, titre, suffixe):
         return filedialog.asksaveasfilename(parent=self, title=titre, defaultextension=".pdf",
@@ -2060,6 +2334,11 @@ class LecteurPDF(tk.Frame):
         tk.Checkbutton(i, text="Un signet par document (sommaire du PDF combiné)", variable=signets, bg=th.carte,
                        fg=th.texte, selectcolor=th.carte_haute, activebackground=th.carte, font=th.f(9), bd=0,
                        highlightthickness=0, anchor="w").pack(fill="x", pady=(px(6), 0))
+        bordereau = tk.BooleanVar(value=False)
+        tk.Checkbutton(i, text="Bordereau de pièces en tête (liens vers chaque pièce) et « Pièce n°… - page …/… » "
+                               "en haut de chaque page", variable=bordereau, bg=th.carte, fg=th.texte,
+                       selectcolor=th.carte_haute, activebackground=th.carte, font=th.f(9), bd=0,
+                       highlightthickness=0, anchor="w", wraplength=px(480), justify="left").pack(fill="x")
 
         def valider():
             if len(ordre) < 2:
@@ -2068,16 +2347,17 @@ class LecteurPDF(tk.Frame):
                 return
             choix = E.nom_de_fichier(nom.get()) or "Documents combinés"
             f.destroy()
-            self.creer_combine(list(ordre), choix, signets.get())
+            self.creer_combine(list(ordre), choix, signets.get(), "Bordereau de pièces" if bordereau.get() else None)
         remplir(0 if ordre else None)
         self._boutons_fenetre(f, i, "Combiner", valider)
-        self._combinaison = {"fenetre": f, "ordre": ordre, "nom": nom, "valider": valider}  # pour l'autotest
+        self._combinaison = {"fenetre": f, "ordre": ordre, "nom": nom, "valider": valider,  # pour l'autotest
+                             "bordereau": bordereau}
 
-    def creer_combine(self, documents, nom, signets=True):
+    def creer_combine(self, documents, nom, signets=True, bordereau=None):
         import conversion_pdf
         sortie = conversion_pdf.dossier_temporaire() / f"{nom}.pdf"
         try:
-            pages = E.combiner(documents, sortie, signets)
+            pages = E.combiner(documents, sortie, signets, bordereau)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("Liasse", f"Combinaison impossible : {e}", parent=self)
             return None
@@ -2588,7 +2868,7 @@ class LecteurPDF(tk.Frame):
         curseurs = {"texte": "xterm", "note": "hand2", "surligner": "xterm", "souligner": "xterm", "barrer": "xterm",
                     "ecrire": "xterm", "dessin": "pencil", "cadre": "crosshair", "cercle": "crosshair",
                     "fleche": "crosshair", "tampon": "hand2", "signer": "hand2", "fractionner": "sb_v_double_arrow",
-                    "formulaire": "crosshair"}
+                    "formulaire": "crosshair", "gomme": "crosshair"}
         self.toile.configure(cursor=curseurs.get(outil, ""))
         self.statut(AIDE_OUTILS[outil])
         self.dessiner()
@@ -2772,7 +3052,7 @@ class LecteurPDF(tk.Frame):
             self.geste = {"genre": "marquer", "debut": point, "x": cx, "y": cy, "bouge": False}
         elif outil == "dessin":
             self.geste = {"genre": "dessin", "n": n, "points": [(x, y)]}
-        elif outil in ("cadre", "cercle", "fleche", "formulaire"):
+        elif outil in ("cadre", "cercle", "fleche", "formulaire", "gomme"):
             self.geste = {"genre": outil, "n": n, "debut": (x, y), "x": cx, "y": cy}
         elif outil == "note":
             self.nouvelle_note(n, x, y)
@@ -2878,11 +3158,11 @@ class LecteurPDF(tk.Frame):
         elif genre == "dessin":
             g["points"].append(self.vers_page(g["n"], cx, cy))
             self._dessiner_geste()
-        elif genre in ("cadre", "cercle", "fleche", "formulaire"):
+        elif genre in ("cadre", "cercle", "fleche", "formulaire", "gomme"):
             c.delete("trace")
-            options = {"outline": couleur_hexa(self.couleur_outil()) if genre != "formulaire" else self.th.second,
-                       "width": 2, "tags": "trace"}
-            if genre == "formulaire":
+            options = {"outline": couleur_hexa(self.couleur_outil()) if genre not in ("formulaire", "gomme")
+                       else self.th.second, "width": 2, "tags": "trace"}
+            if genre in ("formulaire", "gomme"):
                 options["dash"] = (4, 2)
             if genre == "cercle":
                 c.create_oval(g["x"], g["y"], cx, cy, **options)
@@ -2973,6 +3253,11 @@ class LecteurPDF(tk.Frame):
             self.pdf.ajouter_forme(n, genre, g["debut"], fin, self.couleur_outil(genre), self.epaisseur)
             self.apres_modification(page=n, message={"cadre": "Cadre", "cercle": "Cercle",
                                                      "fleche": "Flèche"}[genre] + " ajouté(e)")
+        elif genre == "gomme":
+            n = g["n"]
+            x1, y1 = self.vers_page(n, cx, cy)
+            x0, y0 = g["debut"]
+            self.gommer(n, (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
         elif genre == "formulaire":
             n = g["n"]
             x1, y1 = self.vers_page(n, cx, cy)
@@ -2993,6 +3278,8 @@ class LecteurPDF(tk.Frame):
                           accelerator=f"{CMD}C", command=self.copier)
             for genre, libelle in (("surligner", "🖍 Surligner"), ("souligner", "Souligner"), ("barrer", "Barrer")):
                 m.add_command(label=libelle, command=lambda g=genre: self.marquer_selection(g))
+            m.add_command(label="⇄ Remplacer ce texte partout…",
+                          command=lambda: self.rechercher_remplacer(extrait.strip()[:80]))
             m.add_command(label="🔍 Chercher ce texte", command=lambda: (self.recherche.set(extrait[:60]),
                                                                         self.chercher()))
             m.add_separator()
@@ -3012,6 +3299,7 @@ class LecteurPDF(tk.Frame):
         m.add_separator()
         m.add_command(label="✂ Couper la page en deux à cette hauteur", command=lambda: self.fractionner(n, y))
         m.add_command(label="⤵ Décaler la suite sur une nouvelle page (même format)", command=lambda: self.decaler_suite(n, y))
+        m.add_command(label="⇤ Aligner ou répartir des blocs de cette page…", command=lambda: self.fenetre_aligner(n))
         for cm in (2, 5, 10):
             m.add_command(label=f"Ouvrir un espace de {cm} cm ici (pour écrire)",
                           command=lambda c=cm: self.fractionner(n, y, c / 2.54 * 72))

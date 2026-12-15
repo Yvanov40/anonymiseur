@@ -1458,6 +1458,141 @@ class DocumentPDF:
                 self.modifie = True
                 return
 
+    # ---------------------------------------------------------------- rechercher / remplacer, aligner, numéroter, gommer
+
+    def occurrences(self, cherche, casse=False):
+        """[(page, Ligne)] des morceaux de texte qui contiennent `cherche` (pages scannées : celles déjà lues)."""
+        if not cherche:
+            return []
+        motif = re.compile(re.escape(cherche), 0 if casse else re.IGNORECASE)
+        trouve = []
+        for n in range(len(self.doc)):
+            if self.est_scannee(n) and n not in self.ocr:
+                continue
+            trouve += [(n, m) for m in self.lignes(n) if motif.search(m.texte)]
+        return trouve
+
+    def remplacer_partout(self, cherche, remplace, casse=False):
+        """Remplace `cherche` par `remplace` dans tout le document, chaque ligne dans sa police d'origine (une seule
+        étape à annuler). Renvoie (nombre de remplacements, nombre de pages scannées pas encore lues)."""
+        motif = re.compile(re.escape(cherche), 0 if casse else re.IGNORECASE)
+        total = 0
+        for n in range(len(self.doc)):
+            if self.est_scannee(n) and n not in self.ocr:
+                continue
+            for _tour in range(500):  # chaque remplacement refait la liste des lignes de la page
+                ligne = next((m for m in self.lignes(n) if motif.search(m.texte)), None)
+                if ligne is None:
+                    break
+                nouveau, k = motif.subn(lambda _m: remplace, ligne.texte)
+                if nouveau == ligne.texte:
+                    break
+                self.remplacer(ligne, nouveau)
+                total += k
+        non_lues = sum(1 for n in range(len(self.doc)) if self.est_scannee(n) and n not in self.ocr)
+        return total, non_lues
+
+    def aligner_blocs(self, n, rects, mode):
+        """Aligne les blocs de la page n repérés par leur cadre (rects) : « gauche », « droite », « centre »
+        (centrés les uns sur les autres), « haut », « repartir » (mêmes espaces verticaux entre eux, le premier et
+        le dernier restent). Chaque bloc garde ses décors. Renvoie le nombre de blocs déplacés."""
+        rects = [pymupdf.Rect(r) for r in rects]
+        if len(rects) < 2:
+            return 0
+        if mode == "gauche":
+            cible = min(r.x0 for r in rects)
+            decalages = [(cible - r.x0, 0) for r in rects]
+        elif mode == "droite":
+            cible = max(r.x1 for r in rects)
+            decalages = [(cible - r.x1, 0) for r in rects]
+        elif mode == "centre":
+            milieu = (min(r.x0 for r in rects) + max(r.x1 for r in rects)) / 2
+            decalages = [(milieu - (r.x0 + r.x1) / 2, 0) for r in rects]
+        elif mode == "haut":
+            cible = min(r.y0 for r in rects)
+            decalages = [(0, cible - r.y0) for r in rects]
+        elif mode == "repartir":
+            ordre = sorted(range(len(rects)), key=lambda k: rects[k].y0)
+            hauteurs = sum(rects[k].height for k in ordre)
+            espace = (rects[ordre[-1]].y1 - rects[ordre[0]].y0 - hauteurs) / (len(rects) - 1)
+            decalages = [(0, 0)] * len(rects)
+            y = rects[ordre[0]].y0
+            for k in ordre:
+                decalages[k] = (0, y - rects[k].y0)
+                y += rects[k].height + espace
+        else:
+            raise ValueError(f"alignement inconnu : {mode}")
+        bouges = 0
+        # les plus loin de leur place d'abord, pour ne pas passer sur un bloc pas encore déplacé
+        for k in sorted(range(len(rects)), key=lambda k: -abs(decalages[k][0]) - abs(decalages[k][1])):
+            dx, dy = decalages[k]
+            if abs(dx) < 0.5 and abs(dy) < 0.5:
+                continue
+            bloc = self._bloc_au_cadre(n, rects[k])
+            if bloc is None:
+                continue
+            self.deplacer_bloc(bloc, dx, dy)
+            bouges += 1
+        return bouges
+
+    def _bloc_au_cadre(self, n, rect):
+        """Bloc actuel de la page n dont le cadre est (presque) `rect` (les blocs sont refaits après chaque
+        modification)."""
+        meilleur, ecart = None, 3.0
+        for b in self.blocs(n):
+            e = max(abs(b.rect.x0 - rect.x0), abs(b.rect.y0 - rect.y0), abs(b.rect.x1 - rect.x1),
+                    abs(b.rect.y1 - rect.y1))
+            if e < ecart:
+                meilleur, ecart = b, e
+        return meilleur
+
+    def numeroter(self, modele="Page {page}/{total}", position="bas droite", premiere=1, pages=None, taille=9,
+                  couleur=(0, 0, 0)):
+        """Écrit sur chaque page un tampon fait du modèle ({page}, {total}, {date}, {piece} remplacés), en bas ou en
+        haut, à gauche, au centre ou à droite. pages : numéros (depuis 0) à tamponner (toutes par défaut).
+        Renvoie le nombre de pages tamponnées."""
+        import datetime
+        pages = list(range(len(self.doc))) if pages is None else list(pages)
+        total = len(pages) + premiere - 1
+        for k, n in enumerate(pages):
+            texte = modele.format(page=premiere + k, total=total, date=datetime.date.today().strftime("%d/%m/%Y"),
+                                  piece="")
+            ecrire_tampon(self.doc[n], texte, position, taille, couleur)
+        self.modifie = True
+        return len(pages)
+
+    def gommer(self, n, rect):
+        """Efface une zone en refaisant le fond (papier du scan, ou couleur de la page autour) au lieu d'y poser un
+        rectangle blanc. Le texte de la zone quitte la page."""
+        rect = pymupdf.Rect(rect) & self.doc[n].rect
+        if rect.is_empty or rect.width < 1 or rect.height < 1:
+            raise ValueError("zone trop petite")
+        if self.est_scannee(n):
+            xref, cadre, image, qualite = self._image_scan(n)
+            kx, ky = image.width / cadre.width, image.height / cadre.height
+            boite = (max(0, int((rect.x0 - cadre.x0) * kx)), max(0, int((rect.y0 - cadre.y0) * ky)),
+                     min(image.width, int((rect.x1 - cadre.x0) * kx) + 1),
+                     min(image.height, int((rect.y1 - cadre.y0) * ky) + 1))
+            autour = (max(0, boite[0] - 12), max(0, boite[1] - 12), min(image.width, boite[2] + 12),
+                      min(image.height, boite[3] + 12))
+            fond, encre = couleurs_fond_encre(image.crop(autour))
+            effacer(image, boite, fond, encre)
+            self._ecrire_scan(xref, image, qualite)
+            if n in self.ocr:  # le texte lu dans la zone disparaît aussi
+                self.ocr[n] = [l for l in self.ocr[n] if not pymupdf.Rect(l.rect).intersects(rect)]
+            self._banques.pop(n, None)
+        else:
+            page = self.doc[n]
+            couleur = couleur_autour(page, rect)
+            page.add_redact_annot(rect, fill=couleur)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                                  text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        self._lignes.pop(n, None)
+        self._mots.pop(n, None)
+        self.modifie = True
+        return "zone effacée, fond refait"
+
     # ---------------------------------------------------------------- texte sélectionnable
 
     def mots(self, n):
@@ -1793,7 +1928,8 @@ MODIFICATIONS = ("remplacer", "remplacer_bloc", "ecrire_bloc", "deplacer_bloc", 
                  "supprimer_champ", "ajouter_note", "surligner", "texte_libre", "modifier_annotation",
                  "supprimer_annotation", "rendre_cherchable", "marquer_texte", "marquer_selection", "ajouter_dessin", "ajouter_forme",
                  "ajouter_tampon", "ajouter_image", "deplacer_annotation", "redimensionner_annotation",
-                 "ajouter_signet", "renommer_signet", "supprimer_signet", "changer_proprietes")
+                 "ajouter_signet", "renommer_signet", "supprimer_signet", "changer_proprietes",
+                 "remplacer_partout", "aligner_blocs", "numeroter", "gommer")
 
 
 def date_pdf(valeur):
@@ -1813,27 +1949,174 @@ def nom_de_fichier(nom):
     return nom.strip(" .")[:150]
 
 
-def combiner(documents, sortie, signets=True):
+POSITIONS_TAMPON = ("bas droite", "bas centre", "bas gauche", "haut droite", "haut centre", "haut gauche")
+
+
+def ecrire_tampon(page, texte, position="bas droite", taille=9, couleur=(0, 0, 0), marge=22):
+    """Écrit une ligne de texte (Helvetica) dans un coin ou au milieu du haut / du bas de la page telle qu'on la
+    voit (page pivotée comprise)."""
+    texte = texte.replace("–", "-").replace("—", "-")  # tirets longs absents de l'Helvetica du PDF
+    vue = page.rect  # page telle qu'affichée
+    largeur = pymupdf.Font("helv").text_length(texte, fontsize=taille)
+    if "gauche" in position:
+        x = vue.x0 + marge
+    elif "centre" in position:
+        x = (vue.x0 + vue.x1 - largeur) / 2
+    else:
+        x = vue.x1 - marge - largeur
+    y = vue.y0 + marge + taille if position.startswith("haut") else vue.y1 - marge
+    point = pymupdf.Point(x, y) * page.derotation_matrix
+    page.insert_text(point, texte, fontname="helv", fontsize=taille, color=couleur, rotate=page.rotation)
+
+
+def couleur_autour(page, rect):
+    """Couleur (r, v, b entre 0 et 1) du fond juste autour d'une zone : la plus fréquente sur son pourtour."""
+    from collections import Counter
+    grand = (pymupdf.Rect(rect) + (-4, -4, 4, 4)) & page.rect
+    pix = page.get_pixmap(clip=grand, matrix=pymupdf.Matrix(2, 2), alpha=False, annots=False)
+    l, h, n = pix.width, pix.height, pix.n
+    s = pix.samples
+    bord = [(x, y) for x in range(l) for y in (0, 1, h - 2, h - 1)] + \
+           [(x, y) for y in range(h) for x in (0, 1, l - 2, l - 1)]
+    compte = Counter(tuple(s[(y * l + x) * n:(y * l + x) * n + 3]) for x, y in bord if 0 <= x < l and 0 <= y < h)
+    if not compte:
+        return (1, 1, 1)
+    r, v, b = compte.most_common(1)[0][0]
+    return (r / 255, v / 255, b / 255)
+
+
+def mots_compares(d, n):
+    """Mots d'une page pour la comparaison : [(x0, y0, x1, y1, mot)]."""
+    return [m[:5] for m in d.mots(n)]
+
+
+def comparer(doc_a, doc_b, sortie, titre_a="Avant", titre_b="Après"):
+    """PDF de comparaison : les pages de A et de B côte à côte, mots enlevés surlignés en rouge à gauche, mots
+    ajoutés en vert à droite (comparaison mot à mot sur tout le document, donc insensible au changement de
+    page). Renvoie (mots enlevés, mots ajoutés, pages avec une différence)."""
+    import difflib
+    mots_a = [(n, m) for n in range(len(doc_a)) for m in mots_compares(doc_a, n)]
+    mots_b = [(n, m) for n in range(len(doc_b)) for m in mots_compares(doc_b, n)]
+    sm = difflib.SequenceMatcher(None, [m[4] for _n, m in mots_a], [m[4] for _n, m in mots_b], autojunk=False)
+    enleves, ajoutes = [], []
+    for op, a0, a1, b0, b1 in sm.get_opcodes():
+        if op in ("replace", "delete"):
+            enleves += mots_a[a0:a1]
+        if op in ("replace", "insert"):
+            ajoutes += mots_b[b0:b1]
+    nouveau = pymupdf.open()
+    pages_diff = set()
+    try:
+        for k in range(max(len(doc_a), len(doc_b))):
+            ra = doc_a.doc[k].rect if k < len(doc_a) else None
+            rb = doc_b.doc[k].rect if k < len(doc_b) else None
+            l = (ra.width if ra else rb.width) + (rb.width if rb else ra.width) + 30
+            h = max(r.height for r in (ra, rb) if r) + 40
+            p = nouveau.new_page(width=l, height=h)
+            p.draw_rect(p.rect, color=None, fill=(0.93, 0.93, 0.93))
+            gauche = pymupdf.Rect(10, 30, 10 + (ra or rb).width, 30 + (ra or rb).height)
+            droite_x = gauche.x1 + 10
+            for doc, r, cadre, titre in ((doc_a, ra, gauche, titre_a),
+                                         (doc_b, rb, None, titre_b)):
+                if cadre is None:
+                    cadre = pymupdf.Rect(droite_x, 30, droite_x + (rb or ra).width, 30 + (rb or ra).height)
+                p.insert_text((cadre.x0, 20), f"{titre} · page {k + 1}" if r else f"{titre} · (pas de page {k + 1})",
+                              fontname="helv", fontsize=10, color=(0.2, 0.2, 0.2))
+                if r is None:
+                    continue
+                p.draw_rect(cadre, color=None, fill=(1, 1, 1))
+                p.show_pdf_page(cadre, doc.doc, k)
+            for liste, cadre, couleur in ((enleves, gauche, (1, 0.25, 0.25)),
+                                          (ajoutes, pymupdf.Rect(droite_x, 30, droite_x + 1, 31), (0.2, 0.8, 0.3))):
+                for n, m in liste:
+                    if n != k:
+                        continue
+                    pages_diff.add(k)
+                    zone = pymupdf.Rect(m[:4]) + (cadre.x0, cadre.y0, cadre.x0, cadre.y0)
+                    annot = p.add_highlight_annot(zone)
+                    annot.set_colors(stroke=couleur)
+                    annot.set_info(content="enlevé" if couleur[0] > 0.5 else "ajouté")
+                    annot.update()
+        if not len(nouveau):
+            nouveau.new_page()
+        nouveau.save(str(sortie), garbage=3, deflate=True)
+    finally:
+        nouveau.close()
+    return len(enleves), len(ajoutes), sorted(pages_diff)
+
+
+def combiner(documents, sortie, signets=True, bordereau=None, position="haut droite"):
     """Un seul PDF fait des documents donnés (DocumentPDF, dans l'ordre, modifications non enregistrées
-    comprises). signets : un signet par document (son sommaire rangé dessous). Renvoie le nombre de pages."""
+    comprises). signets : un signet par document (son sommaire rangé dessous). bordereau : titre d'un bordereau de
+    pièces mis en tête (une ligne par document, avec un lien vers sa première page), et chaque page tamponnée
+    « Pièce n°k – page i/n ». Renvoie le nombre de pages."""
     nouveau = pymupdf.open()
     sommaire = []
+    par_page = 26
+    tete = -(-len(documents) // par_page) if bordereau else 0  # pages du bordereau
     try:
-        for d in documents:
+        if bordereau:
+            for _k in range(tete):
+                nouveau.new_page(width=595, height=842)
+            if signets:
+                sommaire.append([1, bordereau, 1])
+        for numero, d in enumerate(documents, start=1):
             debut = len(nouveau)
             nouveau.insert_pdf(d.doc)
+            if bordereau:
+                for i in range(len(d)):
+                    ecrire_tampon(nouveau[debut + i], f"Pièce n°{numero} - page {i + 1}/{len(d)}", position, 9,
+                                  (0.1, 0.1, 0.5))
             if signets:
-                sommaire.append([1, d.titre, debut + 1])
+                sommaire.append([1, f"Pièce n°{numero} - {d.titre}" if bordereau else d.titre, debut + 1])
                 sommaire += [[niveau + 1, titre, page + debut] for niveau, titre, page, *_ in d.sommaire()
                              if page >= 1]
             else:
                 sommaire += [[niveau, titre, page + debut] for niveau, titre, page, *_ in d.sommaire() if page >= 1]
+        if bordereau:
+            _ecrire_bordereau(nouveau, documents, bordereau, tete, par_page)
         if sommaire:
             nouveau.set_toc(sommaire)
         nouveau.save(str(sortie), garbage=3, deflate=True)
         return len(nouveau)
     finally:
         nouveau.close()
+
+
+def _ecrire_bordereau(nouveau, documents, titre, tete, par_page):
+    """Pages du bordereau : n° de pièce, intitulé (le nom du document), pages ; chaque ligne mène à la pièce."""
+    import datetime
+    debut = tete
+    lignes = []
+    for numero, d in enumerate(documents, start=1):
+        lignes.append((numero, d.titre, debut, len(d)))
+        debut += len(d)
+    for k in range(tete):
+        p = nouveau[k]
+        y = 70
+        if k == 0:
+            p.insert_text((60, y), titre, fontname="hebo", fontsize=16)
+            p.insert_text((60, y + 18), f"{len(documents)} pièce(s) - établi le "
+                                        f"{datetime.date.today().strftime('%d/%m/%Y')}", fontname="helv",
+                          fontsize=9, color=(0.35, 0.35, 0.35))
+            y += 46
+        p.insert_text((60, y), "N°", fontname="hebo", fontsize=10)
+        p.insert_text((100, y), "Pièce", fontname="hebo", fontsize=10)
+        p.insert_text((470, y), "Pages", fontname="hebo", fontsize=10)
+        p.draw_line((60, y + 5), (535, y + 5), color=(0.3, 0.3, 0.3), width=0.8)
+        y += 24
+        for numero, nom, premiere, n in lignes[k * par_page:(k + 1) * par_page]:
+            intitule = nom
+            while pymupdf.Font("helv").text_length(intitule, fontsize=10) > 355 and len(intitule) > 4:
+                intitule = intitule.rstrip("…")[:-1] + "…"
+            p.insert_text((60, y), str(numero), fontname="helv", fontsize=10)
+            p.insert_text((100, y), intitule, fontname="helv", fontsize=10, color=(0.05, 0.2, 0.6))
+            p.insert_text((470, y), f"{premiere + 1}" + (f" à {premiere + n}" if n > 1 else ""), fontname="helv",
+                          fontsize=10)
+            p.insert_link({"kind": pymupdf.LINK_GOTO, "page": premiere, "from": pymupdf.Rect(56, y - 12, 540, y + 5),
+                           "to": pymupdf.Point(0, 0)})
+            p.draw_line((60, y + 7), (535, y + 7), color=(0.85, 0.85, 0.85), width=0.5)
+            y += 26
 
 
 def decoupage(n_pages, mode, valeur=None, sommaire=None):

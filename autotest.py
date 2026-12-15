@@ -1450,6 +1450,43 @@ def autotest(args):
                             and all(getattr(d, "temporaire", False) for d in parts)):
                         raise AssertionError(f"combiner/fractionner : {combine.titre} {len(combine)} p., "
                                              f"{[d.titre for d in parts]}, commentaire vu={vu}")
+                    # rechercher-remplacer, numéroter, aligner, gomme, comparer, bordereau : par leurs fenêtres
+                    lp.activer(lp.documents[0], 0)
+                    mot = next(w[4] for w in lp.pdf.mots(0) if len(w[4]) > 3 and w[4].isalpha())
+                    lp.rechercher_remplacer(mot)
+                    lp._remplacement["remplace"].set("Zorglub")
+                    lp._remplacement["valider"]()
+                    remplace = bool(lp.pdf.occurrences("Zorglub"))
+                    lp.annuler()
+                    lp.numeroter_pages()
+                    lp._numerotation["piece"].set("7")
+                    lp._numerotation["valider"]()
+                    numerote = bool(lp.pdf.doc[0].search_for(f"Pièce n°7 - page 1/{len(lp.pdf)}"))
+                    lp.annuler()
+                    if len(lp.pdf.blocs(0)) >= 2:
+                        lp.fenetre_aligner(0)
+                        for v, _r in lp._alignement["choix"][:2]:
+                            v.set(True)
+                        lp._alignement["aligner"]("gauche")
+                        lp.annuler()
+                    cible = next(w for w in lp.pdf.mots(0) if len(w[4]) > 3)
+                    lp.choisir_outil("gomme")
+                    lp.gommer(0, (cible[0] - 1, cible[1] - 1, cible[2] + 1, cible[3] + 1))
+                    gomme = not any(w[:4] == cible[:4] for w in lp.pdf.mots(0))
+                    lp.annuler()
+                    lp.choisir_outil("lire")
+                    comparaison = lp.comparer_pdf(lp.documents[1])
+                    lp.activer(lp.documents[0], 0)
+                    lp.combiner()
+                    lp._combinaison["bordereau"].set(True)
+                    lp._combinaison["valider"]()
+                    bordereau = lp.pdf
+                    if not (remplace and numerote and gomme and comparaison is not None and len(comparaison) >= 1
+                            and "Bordereau de pièces" in bordereau.doc[0].get_text()
+                            and bordereau.doc[0].get_links()):
+                        raise AssertionError(f"nouvelles fonctions : remplacer={remplace} numéroter={numerote} "
+                                             f"gomme={gomme} comparer={comparaison} "
+                                             f"bordereau={bordereau.doc[0].get_text()[:60]!r}")
                     essai_interface_lecteur(lp)
                     resultat_fenetre["lecteur"] = True
                 finally:
@@ -1614,7 +1651,8 @@ def autotest(args):
                     note("OK     lecteur PDF à l’écran : sélection à la souris et copie, souligner, dessin, cadre, tampon "
                          "glissé, signature dessinée, Ctrl+Z / Ctrl+Y, touches de navigation, lien, double page, mode "
                          "nuit, zoom, présentation, signets, propriétés, impression, récents, texte modifié directement dans "
-                         "la page, combiner, renommer, fractionner, liste des commentaires")
+                         "la page, combiner, renommer, fractionner, liste des commentaires, rechercher-remplacer, numéroter, "
+                         "aligner des blocs, gomme, comparer deux PDF, bordereau de pièces")
                 elif not erreurs_tk:
                     ok = False
                     note("ÉCHEC lecteur PDF à l’écran : essai non terminé")

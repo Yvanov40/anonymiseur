@@ -225,6 +225,17 @@ DESSINS = {
     "signer": lambda t: (t.ligne((3, 15), (5.5, 9), (8, 15.5), (10.5, 10), (13, 15.5), (15.5, 12), (17.5, 14), (21, 12)),
                          t.ligne((3, 20), (21, 20))),
     "formulaire": lambda t: (t.rect(3, 3, 21, 21), t.ligne((7.5, 12), (10.8, 15.3), (16.5, 9))),
+    "gomme": lambda t: (t.forme((13, 3.5), (21, 11.5), (12.5, 20), (4.5, 12)), t.ligne((8.75, 7.75), (16.75, 15.75)),
+                        t.ligne((9, 21), (21, 21))),
+    # nouvelles commandes
+    "remplacer": lambda t: (t.cercle(9.5, 9.5, 6), t.ligne((14, 14), (19, 19)),
+                            t.ligne((14, 21), (21, 21)), t.ligne((18.5, 18.5), (21, 21), (18.5, 23.5))),
+    "numeroter": lambda t: (_page(t), t.ligne((10, 17.5), (16, 17.5)), t.ligne((13, 14), (13, 17.5))),
+    "comparer": lambda t: (t.rect(2.5, 4, 10.5, 20, 1.5), t.rect(13.5, 4, 21.5, 20, 1.5),
+                           t.ligne((5, 9), (8, 9)), t.ligne((16, 9), (19, 9)), t.ligne((16, 13), (19, 13))),
+    "aligner": lambda t: (t.ligne((4, 3), (4, 21)), t.rect(7, 5, 19, 10, 1), t.rect(7, 14, 14, 19, 1)),
+    "bordereau": lambda t: (_page(t), t.ligne((8, 11), (16, 11)), t.ligne((8, 14.5), (16, 14.5)),
+                            t.ligne((8, 18), (13, 18))),
 }
 
 
