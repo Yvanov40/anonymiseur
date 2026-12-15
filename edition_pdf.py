@@ -713,11 +713,14 @@ class DocumentPDF:
         dessins gardés), puis le nouveau est écrit, à la place et dans la largeur du cadre. Renvoie l'explication."""
         bloc = edition.bloc
         page = self.doc[bloc.page]
+        dx, dy = edition.x0 - bloc.rect.x0, edition.y0 - bloc.rect.y0
+        decors = self.decors_du_bloc(bloc) if (abs(dx) > 0.5 or abs(dy) > 0.5) and not bloc.scan else ([], [])
         for ligne in bloc.lignes:
             for m in ligne:
                 page.add_redact_annot(pymupdf.Rect(m.rect) + (0.2, 0.5, -0.2, -0.5))
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        self._deplacer_decors(page, decors, dx, dy)  # cadre déplacé : ses décors le suivent
         edition.ecrire(page)
         self._lignes.pop(bloc.page, None)
         self.__dict__.get("_mots", {}).pop(bloc.page, None)
@@ -736,10 +739,111 @@ class DocumentPDF:
         self.modifie = True
         return "bloc déplacé"
 
+    def decors_du_bloc(self, bloc):
+        """Dessins et petites images qui accompagnent un bloc de texte numérique : puce dessinée, soulignement,
+        fond surligné, encadré, pictogramme… Ils suivent le bloc quand il bouge, au lieu de rester en tache à
+        l'ancienne place. Un trait qui se prolonge ailleurs (grille de tableau, filet de page) n'en fait pas partie.
+        Renvoie (chemins, images) au sens de get_drawings et get_image_info."""
+        page = self.doc[bloc.page]
+        r = pymupdf.Rect(bloc.rect)
+        tailles = sorted(m.taille for ligne in bloc.lignes for m in ligne)
+        t = tailles[len(tailles) // 2] or 10
+        zone = pymupdf.Rect(r.x0 - 3 * t, r.y0 - 0.6 * t, r.x1 + 0.6 * t, r.y1 + 0.8 * t)
+        lignes = [bloc.rect_ligne(i) for i in range(len(bloc.lignes))]
+        dans_bloc = {id(m) for ligne in bloc.lignes for m in ligne}
+        autres = [pymupdf.Rect(m.rect) + (0.5, 0.5, -0.5, -0.5) for m in self.lignes(bloc.page)
+                  if id(m) not in dans_bloc]
+
+        def boite(rect, marge=0.0):
+            b = pymupdf.Rect(rect)
+            return pymupdf.Rect(b.x0 - marge, b.y0 - marge, max(b.x1, b.x0) + marge, max(b.y1, b.y0) + marge)
+
+        def accompagne(b):
+            if any(b.intersects(a) for a in autres):
+                return False
+            if not zone.contains(b):  # fond ou encadré plus large que le texte : il l'entoure, sans être immense
+                return b.contains(r + (2, 2, -2, -2)) and b.get_area() <= 3 * (r + (-t, -t, t, t)).get_area()
+            if b.x1 <= r.x0 + 0.5:  # à gauche du bloc (puce, numéro dessiné) : en face d'une de ses lignes
+                return any(min(b.y1, l.y1) - max(b.y0, l.y0) > -0.3 * t for l in lignes)
+            if b.y0 >= r.y1 - 0.5 or b.y1 <= r.y0 + 0.5:  # dessous (soulignement) ou dessus : dans sa largeur
+                return b.x0 >= r.x0 - 0.6 * t and b.x1 <= r.x1 + 0.6 * t
+            return True
+
+        try:
+            chemins = page.get_drawings()
+        except Exception:  # noqa: BLE001
+            chemins = []
+        boites = [boite(c["rect"], (c.get("width") or 0) / 2 + 0.25) for c in chemins]
+        pris = [accompagne(b) for b in boites]
+        change = True
+        while change:  # un dessin relié à un autre qui reste (trait de grille…) reste aussi
+            change = False
+            for i, b in enumerate(boites):
+                if pris[i] and any(not pris[j] and b.intersects(o) and not o.contains(b)
+                                   for j, o in enumerate(boites) if j != i):
+                    pris[i], change = False, True
+        images = []
+        aire_page = page.rect.get_area()
+        try:
+            infos = page.get_image_info(xrefs=True)
+        except Exception:  # noqa: BLE001
+            infos = []
+        for k, info in enumerate(infos):
+            b = pymupdf.Rect(info["bbox"])
+            if not info.get("xref") or b.get_area() > aire_page * 0.2 or not accompagne(b):
+                continue
+            if any(k != j and b.intersects(pymupdf.Rect(o["bbox"])) for j, o in enumerate(infos)):
+                continue  # posée sur une autre image : l'enlever toucherait l'autre
+            images.append(info)
+        return [c for c, p in zip(chemins, pris) if p], images
+
+    def _deplacer_decors(self, page, decors, dx, dy):
+        """Enlève les décors de leur place et les redessine décalés de (dx, dy), par-dessus le contenu de la page
+        (le texte déplacé, écrit ensuite, passe au-dessus d'eux)."""
+        chemins, images = decors
+        if not chemins and not images:
+            return
+        signature = lambda c: (tuple(round(v, 1) for v in c["rect"]), c.get("fill"), c.get("color"))  # noqa: E731
+        for c in chemins:
+            e = (c.get("width") or 0) / 2 + 0.3
+            page.add_redact_annot(pymupdf.Rect(c["rect"]) + (-e, -e, e, e), fill=False)
+        for info in images:
+            page.add_redact_annot(pymupdf.Rect(info["bbox"]) + (0.3, 0.3, -0.3, -0.3), fill=False)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE if images else pymupdf.PDF_REDACT_IMAGE_NONE,
+                              graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                              text=pymupdf.PDF_REDACT_TEXT_NONE)
+        restes = {signature(c) for c in page.get_drawings()}
+        forme = page.new_shape()
+        for c in chemins:
+            if signature(c) in restes:  # pas enlevé (dessin d'un sous-ensemble du PDF) : on ne le double pas
+                continue
+            d = pymupdf.Point(dx, dy)
+            for el in c["items"]:
+                if el[0] == "l":
+                    forme.draw_line(el[1] + d, el[2] + d)
+                elif el[0] == "c":
+                    forme.draw_bezier(el[1] + d, el[2] + d, el[3] + d, el[4] + d)
+                elif el[0] == "re":
+                    forme.draw_rect(el[1] + (dx, dy, dx, dy))
+                elif el[0] == "qu":
+                    forme.draw_quad(pymupdf.Quad(*(p + d for p in (el[1].ul, el[1].ur, el[1].ll, el[1].lr))))
+            trait = c.get("type") in ("s", "fs")
+            plein = c.get("type") in ("f", "fs")
+            forme.finish(fill=c.get("fill") if plein else None, color=c.get("color") if trait else None,
+                         width=(c.get("width") or 1) if trait else 0, dashes=c.get("dashes") or None,
+                         even_odd=bool(c.get("even_odd")), closePath=bool(c.get("closePath")),
+                         lineJoin=int(c.get("lineJoin") or 0), lineCap=max(c.get("lineCap") or (0,)),
+                         fill_opacity=c.get("fill_opacity") or 1, stroke_opacity=c.get("stroke_opacity") or 1)
+        forme.commit()
+        for info in images:
+            page.insert_image(pymupdf.Rect(info["bbox"]) + (dx, dy, dx, dy), xref=info["xref"],
+                              keep_proportion=False)
+
     def _deplacer_numerique(self, bloc, dx, dy):
         page = self.doc[bloc.page]
         if page.rotation:
             raise ValueError("page pivotée : remettez-la droite avant de déplacer du texte")
+        decors = self.decors_du_bloc(bloc)
         cadre = pymupdf.Rect(bloc.rect) + (-1, -1, 1, 1)
         dans_bloc = {id(m) for ligne in bloc.lignes for m in ligne}
         # copie de la page réduite au texte du bloc (ni images, ni traits, ni autre texte)
@@ -762,6 +866,7 @@ class DocumentPDF:
                 page.add_redact_annot(pymupdf.Rect(m.rect) + (0.2, 0.5, -0.2, -0.5))
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        self._deplacer_decors(page, decors, dx, dy)  # puce, soulignement, fond… suivent le texte
         # … et revient, intact, à la nouvelle place
         page.show_pdf_page(cadre + (dx, dy, dx, dy), copie, 0, clip=cadre, keep_proportion=False)
         copie.close()
@@ -779,20 +884,28 @@ class DocumentPDF:
             return (max(0, int((r.x0 - cadre.x0) * kx) - marge), max(0, int((r.y0 - cadre.y0) * ky) - marge),
                     min(image.width, int((r.x1 - cadre.x0) * kx) + marge + 1),
                     min(image.height, int((r.y1 - cadre.y0) * ky) + marge + 1))
-        boite = en_pixels(bloc.rect, 3)
-        morceau = image.crop(boite)
-        fond, encre = couleurs_fond_encre(morceau)
+        fond, encre = couleurs_fond_encre(image.crop(en_pixels(bloc.rect, 3)))
         f, e = sum(fond) / 3, sum(encre) / 3
-        gris = np.asarray(morceau.convert("L"), dtype=np.float32)
+        extras = self._encre_voisine_scan(bloc, image, en_pixels, (f + e) / 2)
+        boite = en_pixels(bloc.rect, 3)
+        for x0, y0, x1, y1 in extras:  # puces et soulignements de l'image : déplacés avec le texte
+            boite = (min(boite[0], x0), min(boite[1], y0), max(boite[2], x1), max(boite[3], y1))
+        morceau = image.crop(boite)
+        # composante la plus sombre : une encre de couleur (tampon rouge, puce bleue) compte en entier
+        gris = np.asarray(morceau.convert("RGB"), dtype=np.float32).min(axis=2)
         # encre seule (avec son anti-crénelage) : le papier du bloc ne recouvre pas celui de la nouvelle place
         alpha = np.clip((f - 6 - gris) / max(8.0, f - 6 - e), 0, 1)
         masque = np.zeros_like(alpha)  # rien que les lignes du bloc (pas un bout de la ligne voisine)
         for i in range(len(bloc.lignes)):
             x0, y0, x1, y1 = en_pixels(bloc.rect_ligne(i), 3)
             masque[max(0, y0 - boite[1]):y1 - boite[1], max(0, x0 - boite[0]):x1 - boite[0]] = 1
+        for x0, y0, x1, y1 in extras:
+            masque[y0 - boite[1]:y1 - boite[1], x0 - boite[0]:x1 - boite[0]] = 1
         alpha *= masque
         for i in range(len(bloc.lignes)):  # ancienne place : papier refait ligne par ligne
             effacer(image, en_pixels(bloc.rect_ligne(i), 2), fond, encre)
+        for b in extras:
+            effacer(image, b, fond, encre)
         bx, by = boite[0] + round(dx * kx), boite[1] + round(dy * ky)
         # partie qui sort de l'image coupée
         sx0, sy0 = max(0, -bx), max(0, -by)
@@ -815,6 +928,48 @@ class DocumentPDF:
                     m.mots = [(a + dx, b + dy, c + dx, d + dy, t) for a, b, c, d, t in m.mots]
             self.ocr[n] = sorted(self.ocr[n], key=lambda l: (round(l.rect.y0), l.rect.x0))
         self._banques.pop(n, None)
+
+    def _encre_voisine_scan(self, bloc, image, en_pixels, seuil):
+        """Boîtes (pixels) de l'encre qui accompagne un bloc d'un scan sans être du texte lu : puce ou numéro à gauche
+        d'une ligne, trait de soulignement juste dessous. Une marque qui se prolonge (filet, cadre, grille) n'est
+        pas prise : seule une marque isolée dans le papier l'est."""
+        import numpy as np
+        dans_bloc = {id(m) for ligne in bloc.lignes for m in ligne}
+        autres = [en_pixels(m.rect, 1) for m in self.lignes(bloc.page) if id(m) not in dans_bloc]
+        W, H = image.size
+
+        def libre(b):
+            return all(b[2] <= a[0] or b[0] >= a[2] or b[3] <= a[1] or b[1] >= a[3] for a in autres)
+
+        def encre(b):
+            b = (max(0, b[0]), max(0, b[1]), min(W, b[2]), min(H, b[3]))
+            if b[2] - b[0] < 2 or b[3] - b[1] < 2:
+                return b, np.zeros((0, 0), bool)
+            return b, np.asarray(image.crop(b).convert("L")) < seuil
+
+        trouvees = []
+        for i in range(len(bloc.lignes)):
+            x0, y0, x1, y1 = en_pixels(bloc.rect_ligne(i), 0)
+            h = max(4, y1 - y0)
+            # à gauche : une marque entourée de papier (puce, tiret, numéro dessiné)
+            (zx0, zy0, zx1, zy1), m = encre((x0 - 3 * h, y0 - h // 4, x0 - 2, y1 + h // 4))
+            if m.any():
+                ys, xs = np.nonzero(m)
+                b = (zx0 + xs.min() - 2, zy0 + ys.min() - 2, zx0 + xs.max() + 3, zy0 + ys.max() + 3)
+                isolee = xs.min() > 1 and ys.min() > 1 and ys.max() < m.shape[0] - 2 and xs.max() < m.shape[1] - 1
+                if isolee and libre(b):
+                    trouvees.append(b)
+            # dessous : un trait fin presque aussi long que la ligne, qui ne dépasse pas sur les côtés
+            (zx0, zy0, zx1, zy1), m = encre((x0 - h // 2, y1 + 1, x1 + h // 2, y1 + h // 2))
+            if m.size:
+                pleines = np.nonzero(m.sum(axis=1) > 0.5 * (x1 - x0))[0]
+                if 0 < len(pleines) <= max(2, h // 4):
+                    rangs = m[pleines.min():pleines.max() + 1]
+                    xs = np.nonzero(rangs.any(axis=0))[0]
+                    b = (zx0 + xs.min() - 1, zy0 + pleines.min() - 2, zx0 + xs.max() + 2, zy0 + pleines.max() + 3)
+                    if xs.min() > 1 and xs.max() < m.shape[1] - 2 and pleines.max() < m.shape[0] - 2 and libre(b):
+                        trouvees.append(b)
+        return [(max(0, a), max(0, b), min(W, c), min(H, d)) for a, b, c, d in trouvees]
 
     def _ecrire_scan(self, xref, image, qualite):
         """L'image modifiée remplace celle de la page (même xref : ordre d'affichage et modifications suivantes

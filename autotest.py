@@ -663,6 +663,61 @@ def autotest(args):
             except Exception:  # noqa: BLE001
                 ok = False
                 note("ÉCHEC suite décalée :\n" + traceback.format_exc())
+            # bloc déplacé avec ses décors (puce dessinée, soulignement, fond surligné, picto) ; grille de tableau gardée
+            try:
+                import bloc_texte
+                dd = pymupdf.open()
+                pg = dd.new_page(width=595, height=842)
+                pg.insert_text((72, 80), "Cabinet DURAND - Compte rendu", fontsize=16)
+                pg.draw_line((72, 84), (318, 84), color=(0, 0, 0.6), width=1.2)
+                for i, t in enumerate(["Signature du bail par Paul VERNET", "Visite avec Claire FONTANEL"]):
+                    pg.draw_circle((80, 130 + 18 * i - 3.5), 2.2, color=None, fill=(0.2, 0.3, 0.7))
+                    pg.insert_text((90, 130 + 18 * i), t, fontsize=11)
+                pg.draw_rect(pymupdf.Rect(70, 196, 400, 230), color=None, fill=(1, 0.95, 0.6))
+                pg.insert_text((74, 210), "Point important : le depot de garantie", fontsize=11)
+                pg.insert_text((74, 224), "est restitue sous deux mois.", fontsize=11)
+                picto = io.BytesIO()
+                Image.new("RGB", (40, 40), (200, 30, 30)).save(picto, "PNG")
+                pg.insert_image(pymupdf.Rect(50, 250, 62, 262), stream=picto.getvalue())
+                pg.insert_text((68, 260), "Attention aux delais", fontsize=11)
+                for x in (72, 250, 420):
+                    pg.draw_line((x, 300), (x, 360))
+                for y in (300, 330, 360):
+                    pg.draw_line((72, y), (420, y))
+                pg.insert_text((78, 320), "Loyer", fontsize=11)
+                pg.insert_text((256, 320), "850 euros", fontsize=11)
+                dd.save(dp / "decors.pdf")
+                dd.close()
+                ed = E.DocumentPDF(dp / "decors.pdf")
+                avant_d = sorted(tuple(round(v) for v in c["rect"]) for c in ed.doc[0].get_drawings())
+                trouve = lambda t: next(b for b in ed.blocs(0) if t in b.texte)  # noqa: E731
+                ed.deplacer_bloc(trouve("Cabinet"), 0, 500)
+                ed.deplacer_bloc(trouve("Signature"), 200, 450)
+                ed.deplacer_bloc(trouve("Loyer"), 0, 420)
+                edition = bloc_texte.BlocTexte(ed, trouve("Point important"))  # cadre glissé dans l'éditeur
+                edition.deplacer(0, 380)
+                ed.ecrire_bloc(edition)
+                ed.deplacer_bloc(trouve("Attention"), 250, 420)
+                apres_d = sorted(tuple(round(v) for v in c["rect"]) for c in ed.doc[0].get_drawings())
+                images_d = [tuple(round(v) for v in i["bbox"]) for i in ed.doc[0].get_image_info()]
+                attendu = sorted([(72, 584, 318, 584), (278, 574, 282, 579), (278, 592, 282, 597),
+                                  (70, 576, 400, 610)] + [d for d in avant_d if d[1] >= 300 and d[3] <= 360])
+                ed.annuler()
+                ed.annuler()
+                ed.annuler()
+                ed.annuler()
+                ed.annuler()
+                retour_d = sorted(tuple(round(v) for v in c["rect"]) for c in ed.doc[0].get_drawings())
+                ed.fermer()
+                if apres_d == attendu and images_d == [(300, 670, 312, 682)] and retour_d == avant_d:
+                    note("OK     lecteur PDF : bloc déplacé avec ses décors (puces, soulignement, fond surligné, picto), "
+                         "grille du tableau laissée, annuler")
+                else:
+                    ok = False
+                    note(f"ÉCHEC décors du bloc : {apres_d} / {attendu} images={images_d} retour={retour_d == avant_d}")
+            except Exception:  # noqa: BLE001
+                ok = False
+                note("ÉCHEC décors du bloc :\n" + traceback.format_exc())
             # formulaire façon Excel : cases nommées, VRAI/FAUX, formules SI/SOMME, renommage, script PDF
             try:
                 ef = E.DocumentPDF(dp / "numerique.pdf")
