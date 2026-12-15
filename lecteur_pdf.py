@@ -226,6 +226,7 @@ class LecteurPDF(tk.Frame):
         else:
             self.after(50, self.mise_en_page)
         self.after(1200, self.verifier_lecteur_par_defaut)
+        self.after(1500, E.prechauffer_polices)
 
     @property
     def pdf(self):
@@ -4033,6 +4034,10 @@ class LecteurPDF(tk.Frame):
                 point = None
         if point is not None:
             edition.aller(edition.indice_sous(*self.vers_page(bloc.page, *point)))
+        try:
+            sp["barre"] = self._barre_mise_en_forme(sp)
+        except Exception:  # noqa: BLE001 — sans barre, la modification du texte reste possible
+            sp["barre"] = None
         self.toile.focus_set()
         self._placer_bloc()
         self._clignoter(sp)
@@ -4105,10 +4110,117 @@ class LecteurPDF(tk.Frame):
         for (px_, py_) in self._points_poignees(sp["cadre"]).values():
             c.create_rectangle(px_ - t, py_ - t, px_ + t, py_ + t, fill="#ffffff", outline=self.th.accent, width=1.5,
                                tags="sur_place")
+        self._placer_barre(sp)
         cx, ch, cb = ed.position(ed.curseur)
         c.create_line(x0 + cx * e, y0 + ch * e, x0 + cx * e, y0 + cb * e, width=max(1, round(e * 0.9)),
                       fill="#eeeeee" if self.nuit.get() else "#111111", tags=("sur_place", "curseur_bloc"),
                       state="normal" if sp["visible"] else "hidden")
+
+    TAILLES = ["7", "8", "9", "10", "10.5", "11", "12", "13", "14", "16", "18", "20", "24", "28", "32", "36", "48"]
+
+    def _barre_mise_en_forme(self, sp):
+        """Barre posée au-dessus de la zone de texte : police, taille, gras, italique, alignement, retrait. Sans
+        sélection, le choix s'applique à tout le bloc ; avec une sélection, aux lettres choisies."""
+        th = self.th
+        ed = sp["edition"]
+        cadre = tk.Frame(self.toile, bg=th.carte, highlightthickness=1, highlightbackground=th.bordure, padx=px(4),
+                         pady=px(3))
+        familles = E.familles_disponibles()
+        police = tk.StringVar()
+        taille = tk.StringVar()
+        choix_police = ttk.Combobox(cadre, textvariable=police, values=[l for l, _k in familles], width=16,
+                                    state="readonly", font=th.f(9))
+        choix_police.pack(side="left")
+        choix_taille = ttk.Combobox(cadre, textvariable=taille, values=self.TAILLES, width=5, font=th.f(9))
+        choix_taille.pack(side="left", padx=(px(4), px(6)))
+
+        def appliquer(**changes):
+            if self._sur_place is not sp:
+                return
+            try:
+                ed.mettre_en_forme(**changes)
+            except Exception as e:  # noqa: BLE001
+                self.statut(f"Mise en forme impossible : {e}")
+            self._placer_bloc()
+            self.toile.focus_set()
+
+        def police_choisie(_e=None):
+            cle = next((k for l, k in familles if l == police.get()), None)
+            if cle:
+                appliquer(famille=cle)
+
+        def taille_choisie(_e=None):
+            try:
+                valeur = float(taille.get().replace(",", "."))
+            except ValueError:
+                return
+            if 3 <= valeur <= 200:
+                appliquer(taille=valeur)
+        choix_police.bind("<<ComboboxSelected>>", police_choisie)
+        choix_taille.bind("<<ComboboxSelected>>", taille_choisie)
+        choix_taille.bind("<Return>", lambda e: (taille_choisie(), "break")[1])
+        boutons = {}
+
+        def bouton(texte, commande, aide, police_bouton=None):
+            b = tk.Label(cadre, text=texte, bg=th.carte, fg=th.texte, font=police_bouton or th.f(10), cursor="hand2",
+                         padx=px(5), pady=px(1))
+            b.pack(side="left")
+            b.bind("<Button-1>", lambda e: commande())
+            Infobulle(b, aide, th)
+            boutons[aide] = b
+            return b
+
+        def basculer(cle):
+            _f, gras, italique = ed.style_courant().description()
+            appliquer(**{cle: not (gras if cle == "gras" else italique)})
+        bouton("G", lambda: basculer("gras"), "Gras", th.f(10, "bold"))
+        bouton("I", lambda: basculer("italique"), "Italique", th.f(10, "italic"))
+        tk.Frame(cadre, bg=th.bordure, width=1).pack(side="left", fill="y", padx=px(4))
+
+        def aligner(mode):
+            if self._sur_place is sp:
+                ed.aligner(mode)
+                self._placer_bloc()
+                self.toile.focus_set()
+        alignements = {}
+        for texte, mode, aide in (("⇤", "gauche", "Aligné à gauche"), ("↔", "centre", "Centré"),
+                                  ("⇥", "droite", "Aligné à droite"), ("☰", "justifie", "Justifié")):
+            alignements[mode] = bouton(texte, lambda m=mode: aligner(m), aide)
+        tk.Frame(cadre, bg=th.bordure, width=1).pack(side="left", fill="y", padx=px(4))
+
+        def retrait(ecart):
+            if self._sur_place is sp:
+                ed.changer_retrait(ecart)
+                self._placer_bloc()
+                self.toile.focus_set()
+        bouton("⇠", lambda: retrait(-12), "Réduire le retrait de la première ligne")
+        bouton("⇢", lambda: retrait(12), "Retrait de la première ligne (alinéa)")
+        return {"cadre": cadre, "police": police, "taille": taille, "alignements": alignements,
+                "choix_police": choix_police, "appliquer": appliquer, "aligner": aligner, "retrait": retrait}
+
+    def _placer_barre(self, sp):
+        barre = sp.get("barre")
+        if barre is None or not sp.get("cadre"):
+            return
+        ed = sp["edition"]
+        style = ed.style_courant()
+        famille, _g, _i = style.description()
+        if self.focus_get() not in (barre["choix_police"],):
+            barre["police"].set(famille)
+        taille = round(style.taille, 1)
+        barre["taille"].set(str(int(taille)) if taille == int(taille) else str(taille))
+        for mode, b in barre["alignements"].items():
+            b.configure(bg=self.th.accent_doux if mode == ed.alignement else self.th.carte)
+        G, H, _D, B = sp["cadre"]
+        c = self.toile
+        hauteur = barre["cadre"].winfo_reqheight()
+        # au-dessus du cadre ; sous lui s'il touche le haut de la fenêtre
+        x, y, ancre = (G, H - px(6), "sw") if H - px(6) - hauteur >= c.canvasy(0) else (G, B + px(6), "nw")
+        if c.find_withtag("barre_bloc"):
+            c.coords("barre_bloc", x, y)
+            c.itemconfigure("barre_bloc", anchor=ancre)
+        else:
+            c.create_window(x, y, window=barre["cadre"], anchor=ancre, tags="barre_bloc")
 
     def _points_poignees(self, cadre):
         G, H, D, B = cadre
@@ -4264,6 +4376,13 @@ class LecteurPDF(tk.Frame):
         return "break"
 
     def _quitter_bloc(self, sp):
+        barre = sp.get("barre")
+        if barre is not None:
+            try:
+                barre["cadre"].destroy()
+            except tk.TclError:
+                pass
+        self.toile.delete("barre_bloc")
         if sp.get("minuterie"):
             try:
                 self.after_cancel(sp["minuterie"])

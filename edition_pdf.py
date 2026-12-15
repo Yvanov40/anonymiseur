@@ -82,6 +82,63 @@ def police_systeme(famille, gras=False, italique=False):
     return None
 
 
+# polices proposées dans la barre de mise en forme d'un bloc de texte : (libellé, famille)
+FAMILLES = [("Arial", "arial"), ("Helvetica", "helvetica"), ("Helvetica Neue", "helveticaneue"),
+            ("Calibri", "calibri"), ("Verdana", "verdana"), ("Tahoma", "tahoma"), ("Avenir", "avenir"),
+            ("Gill Sans", "gillsans"), ("Futura", "futura"), ("Times New Roman", "timesnewroman"),
+            ("Times", "times"), ("Cambria", "cambria"), ("Georgia", "georgia"), ("Garamond", "garamond"),
+            ("Palatino", "palatino"), ("Baskerville", "baskerville"), ("Courier New", "couriernew"),
+            ("Courier", "courier")]
+_DISPONIBLES = None
+
+
+def familles_disponibles():
+    """[(libellé, famille)] des polices de FAMILLES présentes sur l'ordinateur (ou toujours écrivables : Helvetica,
+    Times, Courier sont intégrées par Liasse)."""
+    global _DISPONIBLES
+    if _DISPONIBLES is None:
+        _DISPONIBLES = [(libelle, cle) for libelle, cle in FAMILLES
+                        if cle in ("helvetica", "times", "courier") or police_systeme(cle) is not None
+                        or police_de_collection(cle) is not None]
+    return _DISPONIBLES
+
+
+def police_choisie(famille, gras=False, italique=False):
+    """(nom dans la page, données, explication) pour écrire dans la famille choisie à la main."""
+    fichier = police_systeme(famille, gras, italique)
+    if fichier is not None:
+        tampon, _police = police_du_fichier(fichier)
+        return f"S{_cle(fichier.stem)[:20]}", tampon, f"police « {fichier.stem} » choisie"
+    face = police_de_collection(famille, gras, italique)
+    if face is not None:
+        return face[0], face[1], f"police « {face[2]} » choisie"
+    standard = police_standard(famille, 0, gras, italique)
+    return f"U{standard}", pymupdf.Font(standard).buffer, "police standard la plus proche de celle choisie"
+
+
+_FICHIERS = {}
+
+
+def police_du_fichier(fichier):
+    """(octets, pymupdf.Font) d'un fichier de police, lus une seule fois."""
+    if fichier not in _FICHIERS:
+        tampon = Path(fichier).read_bytes()
+        _FICHIERS[fichier] = (tampon, pymupdf.Font(fontbuffer=tampon))
+    return _FICHIERS[fichier]
+
+
+def prechauffer_polices():
+    """Liste des polices de l'ordinateur faite en arrière-plan au lancement (sur Mac, des centaines de fichiers) :
+    la première modification de texte n'attend plus."""
+    def travail():
+        try:
+            index_polices()
+            police_de_collection("helvetica")
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=travail, daemon=True).start()
+
+
 _COLLECTIONS = None
 _FACES = {}
 
@@ -595,8 +652,7 @@ class DocumentPDF:
         # 2. même police installée sur l'ordinateur
         fichier = police_systeme(famille, gras, italique)
         if fichier:
-            tampon = fichier.read_bytes()
-            police = pymupdf.Font(fontbuffer=tampon)
+            tampon, police = police_du_fichier(fichier)
             if all(c.isspace() or police.has_glyph(ord(c)) for c in texte):
                 return f"S{_cle(fichier.stem)[:20]}", tampon, (
                     f"police « {fichier.stem} » de l’ordinateur (la police intégrée ne contient pas tous les "
@@ -624,6 +680,7 @@ class DocumentPDF:
             if basefont.split("+", 1)[-1] != nom_court or ext != "ttf":
                 continue
             if xref not in cache:
+                self._page_police = ligne.page
                 cache[xref] = self._reconstruire_police(xref, ligne.police)
             if cache[xref] is not None:
                 return cache[xref]
@@ -638,8 +695,13 @@ class DocumentPDF:
             if not tampon:
                 return None
             # lettre -> n° de dessin, lu dans le texte des pages qui utilisent cette police
+            # pages lues à partir de celle du texte modifié, jusqu'à connaître les lettres courantes (un long
+            # document n'est pas relu en entier : c'était plusieurs secondes d'attente)
             table, vues = {}, 0
-            for page in self.doc:
+            courantes = set(map(ord, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789éèàùç,.;:'()-"))
+            depart = getattr(self, "_page_police", 0)
+            for n in list(range(depart, len(self.doc))) + list(range(0, depart)):
+                page = self.doc[n]
                 if not any(f[0] == xref for f in page.get_fonts(full=False)):
                     continue
                 vues += 1
@@ -649,7 +711,7 @@ class DocumentPDF:
                     for ucs, gid, *_ in span["chars"]:
                         if ucs > 31 and gid >= 0:
                             table.setdefault(ucs, gid)
-                if vues >= 40:
+                if vues >= 12 or (vues >= 3 and courantes <= table.keys()):
                     break
             if not table:
                 return None

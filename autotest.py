@@ -746,13 +746,30 @@ def autotest(args):
                     E.police_systeme = vraie
                 texte_m = ed.doc[0].get_text()
                 si_apres = ed.doc[0].search_for("Si l'usufruit")[0].x0
+                # mise en forme à la main : police, taille, gras, retrait, justifié (une seule étape à annuler)
+                forme = bloc_texte.BlocTexte(ed, ed.blocs(0)[0])
+                forme.ancre, forme.curseur = 0, 8
+                forme.mettre_en_forme(famille="courier", taille=14, gras=True)
+                forme.ancre = None
+                forme.aligner("justifie")
+                forme.changer_retrait(24)
+                ed.ecrire_bloc(forme)
+                spans = [sp for b_ in ed.doc[0].get_text("dict")["blocks"] for l_ in b_.get("lines", [])
+                         for sp in l_["spans"]]
+                premier = next(sp for sp in spans if "Ajoutons" in sp["text"])
+                mis_en_forme = (round(premier["size"]) == 14 and "Bold" in premier["font"]
+                                and ("Cour" in premier["font"] or "Mono" in premier["font"])
+                                and abs(premier["bbox"][0] - 84) < 2)
+                ed.annuler()
                 ed.fermer()
-                if abs(si_avant - si_apres) < 1 and "1 800 € – cœur." in texte_m and texte_m.startswith("Ajoutons"):
+                if (abs(si_avant - si_apres) < 1 and "1 800 € – cœur." in texte_m and texte_m.startswith("Ajoutons")
+                        and mis_en_forme):
                     note("OK     lecteur PDF : bloc commencé au milieu d’une ligne gardé à sa place, €, œ et – écrits "
-                         "même sans police équivalente")
+                         "même sans police équivalente ; police, taille, gras, retrait et justifié choisis à la main")
                 else:
                     ok = False
-                    note(f"ÉCHEC bloc au milieu d’une ligne : Si {si_avant:.1f} -> {si_apres:.1f}, {texte_m!r}")
+                    note(f"ÉCHEC bloc au milieu d’une ligne : Si {si_avant:.1f} -> {si_apres:.1f}, {texte_m!r}, "
+                         f"mise en forme {premier}")
             except Exception:  # noqa: BLE001
                 ok = False
                 note("ÉCHEC bloc au milieu d’une ligne :\n" + traceback.format_exc())
@@ -1402,6 +1419,24 @@ def autotest(args):
                     polices = {m.police for l in modifie.lignes for m in l}
                     if not all(famille(p) == famille(police0) for p in polices):
                         raise AssertionError(f"police changée : {police0} -> {polices}")
+                    lp.annuler()
+                    # barre de mise en forme de la zone : taille, gras, justifié, retrait
+                    bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 3)
+                    lp.editer_sur_place(bloc)
+                    sp = lp._sur_place
+                    barre = sp.get("barre")
+                    if barre is None or not lp.toile.find_withtag("barre_bloc"):
+                        raise AssertionError("barre de mise en forme absente")
+                    barre["taille"].set("15")
+                    barre["choix_police"].event_generate("<<ComboboxSelected>>")
+                    barre["appliquer"](taille=15, gras=True)
+                    barre["aligner"]("justifie")
+                    barre["retrait"](12)
+                    lp.valider_sur_place()
+                    tailles = {round(sp_["size"]) for b_ in lp.pdf.doc[0].get_text("dict")["blocks"]
+                               for l_ in b_.get("lines", []) for sp_ in l_["spans"]}
+                    if 15 not in tailles or lp.toile.find_withtag("barre_bloc"):
+                        raise AssertionError(f"barre de mise en forme : tailles {tailles}")
                     lp.annuler()
                     # ouverte puis quittée sans rien changer : le PDF ne bouge pas ; Échap abandonne la saisie
                     bloc = next(b for b in lp.pdf.blocs(0) if len(b.texte.split()) >= 3)

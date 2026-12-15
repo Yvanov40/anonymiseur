@@ -64,8 +64,42 @@ class Style:
     def sait_ecrire(self, c):
         return True
 
+    def description(self):
+        """(famille, gras, italique) affichés dans la barre de mise en forme."""
+        if getattr(self, "choisi", None):
+            return self.choisi
+        from edition_pdf import style_police
+        famille, gras, italique = style_police(self.morceau.police, self.morceau.flags)
+        nom = self.morceau.police.split("+", 1)[-1]
+        nom = nom.split("-")[0].split(",")[0]
+        return nom, gras, italique
+
+    def variante(self, famille=None, taille=None, gras=None, italique=None):
+        """Même style avec une autre police (famille de FAMILLES), une autre taille, en gras / italique ou non."""
+        import copy
+        from edition_pdf import police_choisie
+        v = copy.copy(self)
+        v._largeurs, v._choix, v._secours, v.utilisees = {}, {}, None, set()
+        if taille:
+            v.taille = float(taille)
+        if famille is not None or gras is not None or italique is not None:
+            actuelle, g, i = self.description()
+            famille = famille or getattr(self, "famille_cle", None) or actuelle
+            g = g if gras is None else gras
+            i = i if italique is None else italique
+            v.nom, v.tampon, v.explication = police_choisie(famille, g, i)
+            v.police = _police(v.nom, v.tampon)
+            v.famille_cle = famille
+            v.choisi = (libelle_famille(famille), g, i)
+        return v
+
 
 _POLICES = {}
+
+
+def libelle_famille(cle):
+    from edition_pdf import FAMILLES
+    return next((libelle for libelle, k in FAMILLES if k == cle), cle)
 
 
 def _police(nom, tampon):
@@ -121,6 +155,7 @@ class BlocTexte:
         self.origine = self.texte
         self.cadre_origine = (self.x0, self.y0, self.largeur)
         self.curseur = len(self.lettres)
+        self.mis_en_forme = False  # police, taille, alignement ou retrait changés à la main
         self.ancre = None  # début de la sélection (None : pas de sélection)
         self._annuler, self._retablir = [], []
 
@@ -132,7 +167,8 @@ class BlocTexte:
 
     @property
     def change(self):
-        return self.texte != self.origine or (self.x0, self.y0, self.largeur) != self.cadre_origine
+        return (self.texte != self.origine or (self.x0, self.y0, self.largeur) != self.cadre_origine
+                or self.mis_en_forme)
 
     def explication(self):
         textes = []
@@ -328,17 +364,17 @@ class BlocTexte:
     # ------------------------------------------------------------ modifications
 
     def memoriser(self):
-        self._annuler.append(([list(l) for l in self.lettres], self.curseur, self.ancre,
-                              (self.x0, self.y0, self.largeur, self.hauteur_min)))
+        self._annuler.append(self._etat())
         self._annuler = self._annuler[-200:]
         self._retablir.clear()
 
     def _remettre(self, etat):
-        self.lettres, self.curseur, self.ancre, (self.x0, self.y0, self.largeur, self.hauteur_min) = etat
+        (self.lettres, self.curseur, self.ancre, (self.x0, self.y0, self.largeur, self.hauteur_min),
+         (self.alignement, self.retrait)) = etat
 
     def _etat(self):
         return ([list(l) for l in self.lettres], self.curseur, self.ancre,
-                (self.x0, self.y0, self.largeur, self.hauteur_min))
+                (self.x0, self.y0, self.largeur, self.hauteur_min), (self.alignement, self.retrait))
 
     def annuler(self):
         if self._annuler:
@@ -437,6 +473,42 @@ class BlocTexte:
         l = lignes[self.ligne_du(self.curseur, lignes)]
         self.aller(l.fin if fin else l.debut, etendre)
 
+    # ------------------------------------------------------------ mise en forme
+
+    def style_courant(self):
+        """Style des lettres choisies (ou de la lettre avant le curseur)."""
+        sel = self.selection()
+        i = sel[0] if sel else max(0, self.curseur - 1)
+        if not self.lettres:
+            return self.styles[0]
+        return self.styles[self.lettres[min(i, len(self.lettres) - 1)][1]]
+
+    def mettre_en_forme(self, **changes):
+        """Police (famille=…), taille, gras, italique appliqués à la sélection, ou à tout le bloc sans sélection.
+        Une étape à annuler."""
+        self.memoriser()
+        sel = self.selection()
+        debut, fin = sel if sel else (0, len(self.lettres))
+        nouveaux = {}
+        for j in range(debut, fin):
+            s = self.lettres[j][1]
+            if s not in nouveaux:
+                self.styles.append(self.styles[s].variante(**changes))
+                nouveaux[s] = len(self.styles) - 1
+            self.lettres[j][1] = nouveaux[s]
+        self.mis_en_forme = True
+
+    def aligner(self, alignement):
+        self.memoriser()
+        self.alignement = alignement
+        self.mis_en_forme = True
+
+    def changer_retrait(self, ecart):
+        """Retrait de la première ligne augmenté (ou réduit) de `ecart` points, jamais négatif."""
+        self.memoriser()
+        self.retrait = max(0.0, min(self.largeur * 0.8, self.retrait + ecart))
+        self.mis_en_forme = True
+
     def deplacer(self, dx, dy):
         self.x0 += dx
         self.y0 += dy
@@ -504,7 +576,18 @@ class BlocTexte:
         if len(doc):
             doc.delete_page(0)
         p = doc.new_page(width=self.document.doc[self.page].rect.width, height=self.document.doc[self.page].rect.height)
-        self.ecrire(p)
+        # aperçu : tous les mots d'une couleur écrits d'un coup (bien plus rapide que mot par mot à chaque frappe)
+        ecrivains = {}
+        for x, base, texte, nom, tampon, taille, couleur in self.morceaux():
+            cle = tuple(couleur) if couleur else (0, 0, 0)
+            if cle not in ecrivains:
+                ecrivains[cle] = pymupdf.TextWriter(p.rect, color=cle)
+            try:
+                ecrivains[cle].append(pymupdf.Point(x, base), texte, font=_police(nom, tampon), fontsize=taille)
+            except Exception:  # noqa: BLE001 — lettre impossible dans cette police : aperçu sans elle
+                pass
+        for cle, ecrivain in ecrivains.items():
+            ecrivain.write_text(p, color=cle)
         pix = p.get_pixmap(matrix=pymupdf.Matrix(echelle, echelle), clip=zone, alpha=True)
         return Image.frombytes("RGBA", (pix.width, pix.height), pix.samples)
 
