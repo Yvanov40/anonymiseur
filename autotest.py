@@ -1344,11 +1344,20 @@ def autotest(args):
                 fen = lp.winfo_toplevel()
                 geo = fen.geometry()
                 fen.geometry("1200x520")
-                fen.update()
-                bas = lp.palette.winfo_rooty() + lp.palette.master.winfo_height()
-                for w, sep in lp._elements_palette:
-                    if not sep and (not w.winfo_ismapped() or w.winfo_rooty() + w.winfo_height() > bas + 1):
-                        raise AssertionError("outil caché quand la fenêtre est basse")
+
+                def caches():
+                    fen.update()
+                    bas = lp.palette.winfo_rooty() + lp.palette.master.winfo_height()
+                    return [w for w, sep in lp._elements_palette
+                            if not sep and (not w.winfo_ismapped() or w.winfo_rooty() + w.winfo_height() > bas + 1)]
+                for _ in range(40):  # sous Windows, le redimensionnement arrive un peu après
+                    if not caches():
+                        break
+                    fen.after(100)
+                if caches():
+                    raise AssertionError(f"outil caché quand la fenêtre est basse ({len(caches())} ; fenêtre "
+                                         f"{fen.winfo_height()} px, cadre {lp.palette.master.winfo_height()} px, "
+                                         f"colonnes {lp._disposition_palette})")
                 if len({c[1] for c in lp._disposition_palette if c}) < 2:
                     raise AssertionError("palette : pas de deuxième colonne quand la fenêtre est basse")
                 if os.environ.get("CAPTURE_PALETTE"):
