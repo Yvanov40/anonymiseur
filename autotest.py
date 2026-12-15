@@ -1340,31 +1340,23 @@ def autotest(args):
                 lp.recherche.set("VERNIER")
                 lp.chercher()
                 lp.zoomer(1.2)
-                # fenêtre basse : tous les outils restent visibles (plusieurs colonnes)
-                fen = lp.winfo_toplevel()
-                geo = fen.geometry()
-                fen.geometry("1200x520")
-
-                def caches():
-                    fen.update()
-                    bas = lp.palette.winfo_rooty() + lp.palette.master.winfo_height()
-                    return [w for w, sep in lp._elements_palette
-                            if not sep and (not w.winfo_ismapped() or w.winfo_rooty() + w.winfo_height() > bas + 1)]
-                for _ in range(40):  # sous Windows, le redimensionnement arrive un peu après
-                    if not caches():
-                        break
-                    fen.after(100)
-                if caches():
-                    raise AssertionError(f"outil caché quand la fenêtre est basse ({len(caches())} ; fenêtre "
-                                         f"{fen.winfo_height()} px, cadre {lp.palette.master.winfo_height()} px, "
-                                         f"colonnes {lp._disposition_palette})")
+                # fenêtre basse : tous les outils restent visibles (plusieurs colonnes). Sans redimensionner
+                # la fenêtre : update() laisserait passer les autres essais (changement de thème…).
+                from theme import px
+                limite = px(300)
+                lp._ranger_palette(limite)
+                lp.palette.update_idletasks()
+                caches = [w for w, sep in lp._elements_palette
+                          if not sep and w.winfo_y() + w.winfo_reqheight() > limite + px(2)]
+                if caches or lp.palette.winfo_reqheight() > limite + px(2):
+                    raise AssertionError(f"outil caché quand la fenêtre est basse ({len(caches)} ; "
+                                         f"palette {lp.palette.winfo_reqheight()} px pour {limite} px)")
                 if len({c[1] for c in lp._disposition_palette if c}) < 2:
                     raise AssertionError("palette : pas de deuxième colonne quand la fenêtre est basse")
                 if os.environ.get("CAPTURE_PALETTE"):
                     from PIL import ImageGrab
                     ImageGrab.grab().save(os.environ["CAPTURE_PALETTE"])
-                fen.geometry(geo)
-                fen.update()
+                lp._ranger_palette(lp.palette.master.winfo_height())
                 if not {"Fichier", "Pages", "Document", "Anonymiser"} <= set(app.onglets.groupes):
                     raise AssertionError("colonne des fonctions incomplète")
                 # colonne masquée puis rouverte, élargie ; menus soignés (récents, images) ouverts puis fermés
