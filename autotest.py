@@ -718,6 +718,44 @@ def autotest(args):
             except Exception:  # noqa: BLE001
                 ok = False
                 note("ÉCHEC décors du bloc :\n" + traceback.format_exc())
+            # bloc commencé au milieu d'une ligne, d'une autre police : il reste à sa place ; €, œ, – bien écrits
+            try:
+                import bloc_texte
+                dd = pymupdf.open()
+                pg = dd.new_page(width=595, height=842)
+                debut = "Ajoutons que la donation est peu coûteuse en droits. "
+                pg.insert_text((60, 100), debut, fontname="helv", fontsize=11)
+                pg.insert_text((60 + pymupdf.get_text_length(debut, "helv", 11), 100), "Si l'usufruit est consenti,",
+                               fontname="tiro", fontsize=11)
+                pg.insert_text((60, 114), "chaque parent peut donner jusqu'a 434 782 EUR,", fontname="tiro", fontsize=11)
+                pg.insert_text((60, 128), "compte tenu de l'abattement en ligne directe.", fontname="tiro", fontsize=11)
+                dd.save(dp / "mixte.pdf")
+                dd.close()
+                ed = E.DocumentPDF(dp / "mixte.pdf")
+                tout = ed.blocs(0)[0]
+                bloc = E.Bloc(0, [[m for m in tout.lignes[0] if m.texte.lstrip().startswith("Si")]] + tout.lignes[1:])
+                si_avant = ed.doc[0].search_for("Si l'usufruit")[0].x0
+                edition = bloc_texte.BlocTexte(ed, bloc)
+                edition.curseur = len(edition.lettres)
+                edition.inserer(" Total : 1 800 € – cœur.")
+                vraie = E.police_systeme
+                E.police_systeme = lambda *a, **k: None  # aucune police équivalente sur l'ordinateur
+                try:
+                    ed.ecrire_bloc(edition)
+                finally:
+                    E.police_systeme = vraie
+                texte_m = ed.doc[0].get_text()
+                si_apres = ed.doc[0].search_for("Si l'usufruit")[0].x0
+                ed.fermer()
+                if abs(si_avant - si_apres) < 1 and "1 800 € – cœur." in texte_m and texte_m.startswith("Ajoutons"):
+                    note("OK     lecteur PDF : bloc commencé au milieu d’une ligne gardé à sa place, €, œ et – écrits "
+                         "même sans police équivalente")
+                else:
+                    ok = False
+                    note(f"ÉCHEC bloc au milieu d’une ligne : Si {si_avant:.1f} -> {si_apres:.1f}, {texte_m!r}")
+            except Exception:  # noqa: BLE001
+                ok = False
+                note("ÉCHEC bloc au milieu d’une ligne :\n" + traceback.format_exc())
             # formulaire façon Excel : cases nommées, VRAI/FAUX, formules SI/SOMME, renommage, script PDF
             try:
                 ef = E.DocumentPDF(dp / "numerique.pdf")

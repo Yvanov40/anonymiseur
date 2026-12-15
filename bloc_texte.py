@@ -34,8 +34,8 @@ class Style:
         nom, tampon, explication = self.document.police_pour(self.morceau, c)
         police = _police(nom, tampon)
         if not police.has_glyph(ord(c)):
-            nom, tampon = "helv", None
-            police, explication = _police(nom, None), "police standard (lettre absente des autres polices)"
+            nom, tampon = "Uhelv", pymupdf.Font("helv").buffer  # intégrée en entier : €, œ, ’… bien écrits
+            police, explication = _police(nom, tampon), "police standard (lettre absente des autres polices)"
         return nom, tampon, police, explication
 
     def choix(self, c):
@@ -108,7 +108,13 @@ class BlocTexte:
         self.alignement = self._alignement()
         r = bloc.rect
         self.x0, self.y0 = r.x0, r.y0
-        largeur_utile = max(self._largeur_ligne(l) for l in self._lignes_dures())
+        # bloc qui commence au milieu d'une ligne (phrase après une autre, alinéa) : sa première ligne garde son
+        # départ, les suivantes partent du bord du cadre
+        self.retrait = max(0.0, bloc.rect_ligne(0).x0 - r.x0) if len(bloc.lignes) > 1 else 0.0
+        if self.retrait < 1.0:
+            self.retrait = 0.0
+        largeur_utile = max(self._largeur_ligne(l) + (self.retrait if k == 0 else 0)
+                            for k, l in enumerate(self._lignes_dures()))
         self.largeur = max(r.width, largeur_utile) + 0.5
         self.hauteur_min = 0.0  # cadre agrandi vers le bas à la main
         self._refondre()
@@ -142,7 +148,10 @@ class BlocTexte:
         lignes = [self.bloc.rect_ligne(i) for i in range(len(self.bloc.lignes))]
         if len(lignes) < 2:
             return "gauche"
-        g = max(l.x0 for l in lignes) - min(l.x0 for l in lignes)
+        departs = [l.x0 for l in lignes]
+        if departs[0] - min(departs[1:]) > 1.0:  # première ligne commencée plus loin (retrait) : pas comptée
+            departs = departs[1:]
+        g = max(departs) - min(departs)
         d = max(l.x1 for l in lignes[:-1]) - min(l.x1 for l in lignes[:-1])
         centres = [(l.x0 + l.x1) / 2 for l in lignes]
         if g < 1.5 and d < 1.5 and len(lignes) > 2:
@@ -201,6 +210,8 @@ class BlocTexte:
         k = 0
         while True:
             # une ligne : jusqu'au retour, ou jusqu'à ce que la largeur soit dépassée
+            retrait = self.retrait if k == 0 else 0.0
+            largeur = self.largeur - retrait
             x = 0.0
             coupure = None  # après la dernière espace de la ligne
             i = debut
@@ -243,7 +254,7 @@ class BlocTexte:
                 for j in range(debut, fin):
                     c, s = self.lettres[j]
                     xs.append(xs[-1] + self.styles[s].largeur(c) + (extra if c in ESPACES and j < derniers else 0))
-            xs = [self.x0 + decalage + v for v in xs]
+            xs = [self.x0 + retrait + decalage + v for v in xs]
             lignes.append(LigneAffichee(debut, fin, xs, self.y0 + self.montee + k * self.pas))
             k += 1
             if i >= n:

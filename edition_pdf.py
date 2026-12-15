@@ -82,6 +82,57 @@ def police_systeme(famille, gras=False, italique=False):
     return None
 
 
+_COLLECTIONS = None
+_FACES = {}
+
+
+def police_de_collection(famille, gras=False, italique=False):
+    """(nom, données TrueType, nom du fichier) d'une police rangée dans une collection .ttc (Helvetica, Times, Avenir… du Mac,
+    Cambria de Windows), face du bon style extraite ; ou None."""
+    global _COLLECTIONS
+    if _COLLECTIONS is None:
+        _COLLECTIONS = {}
+        for dossier in DOSSIERS_POLICES:
+            if dossier.is_dir():
+                for f in dossier.rglob("*"):
+                    if f.suffix.lower() == ".ttc":
+                        _COLLECTIONS.setdefault(_cle(f.stem), f)
+    for nom in EQUIVALENTS.get(famille, [famille]):
+        fichier = _COLLECTIONS.get(nom)
+        if fichier is None:
+            continue
+        cle = (fichier, gras, italique)
+        if cle not in _FACES:
+            _FACES[cle] = _face(fichier, gras, italique)
+        if _FACES[cle] is not None:
+            return _FACES[cle]
+    return None
+
+
+def _face(fichier, gras, italique):
+    import io
+    try:
+        from fontTools.ttLib import TTCollection
+        voulu = ("bold italic" if gras and italique else "bold" if gras else "italic" if italique else "regular")
+        collection = TTCollection(str(fichier), lazy=True)
+        choisie = None
+        for face in collection.fonts:
+            style = (face["name"].getDebugName(2) or "").lower().replace("oblique", "italic")
+            if style == voulu or (voulu == "regular" and style in ("roman", "book", "normal")):
+                choisie = face
+                break
+        choisie = choisie or collection.fonts[0]
+        if "glyf" not in choisie and "CFF " not in choisie:
+            return None
+        sortie = io.BytesIO()
+        choisie.save(sortie)
+        donnees = sortie.getvalue()
+        pymupdf.Font(fontbuffer=donnees)  # lisible ?
+        return f"C{_cle(fichier.stem)[:12]}{'b' if gras else ''}{'i' if italique else ''}", donnees, fichier.stem
+    except Exception:  # noqa: BLE001 — collection illisible : police suivante
+        return None
+
+
 def police_standard(famille, flags=0, gras=False, italique=False):
     """Police standard PDF de même style (toujours disponible)."""
     serif = bool(flags & 4) or any(m in famille for m in ("times", "serif", "garamond", "georgia", "cambria",
@@ -551,9 +602,17 @@ class DocumentPDF:
                     f"police « {fichier.stem} » de l’ordinateur (la police intégrée ne contient pas tous les "
                     "caractères)" if _cle(fichier.stem).startswith(famille) else
                     f"police équivalente « {fichier.stem} » (même dessin, même largeur)")
-        # 3. police standard de même style
+        # 2 bis. police rangée dans une collection .ttc (Helvetica, Times… du Mac)
+        face = police_de_collection(famille, gras, italique)
+        if face is not None:
+            nom, tampon, fichier_ttc = face
+            if all(c.isspace() or pymupdf.Font(fontbuffer=tampon).has_glyph(ord(c)) for c in texte):
+                return nom, tampon, f"police « {fichier_ttc} » de l’ordinateur"
+        # 3. police standard de même style, intégrée en entier : écrite par son nom court, elle ne connaîtrait que
+        # les lettres latines de base (€, œ, ’, – deviendraient « · »)
         standard = police_standard(famille, ligne.flags, gras, italique)
-        return standard, None, "police standard la plus proche (la police d’origine n’est pas disponible)"
+        return f"U{standard}", pymupdf.Font(standard).buffer, \
+            "police standard la plus proche (la police d’origine n’est pas disponible)"
 
     def police_reconstruite(self, ligne):
         """Police intégrée au PDF rendue réutilisable telle quelle : les polices réduites aux lettres du document
